@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.graphics.drawable.Drawable
+import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -44,14 +45,17 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -59,6 +63,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.InstalledAppInfo
 import com.example.data.SecurityConfigState
 import com.example.data.SystemPermissionStatus
@@ -67,6 +74,10 @@ import com.example.ui.components.GlassCard
 import com.example.ui.components.PermissionDisclosureBottomSheet
 import com.example.ui.components.PermissionDisclosureSpec
 import com.example.ui.theme.LocalVaultColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private val appIconBitmapCache = LruCache<String, ImageBitmap>(120)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -86,6 +97,8 @@ fun AppLockerScreen(
     var showSystemApps by remember { mutableStateOf(false) }
     var activeDisclosure by remember { mutableStateOf<PermissionDisclosureSpec?>(null) }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+
     val deviceAdminLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
@@ -95,6 +108,25 @@ fun AppLockerScreen(
     LaunchedEffect(Unit) {
         onRefresh()
     }
+
+    // Automatically re-validate permissions & restart background monitor when returning from Android Settings
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                onRefresh()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    val hasAnyAppLocked = remember(installedApps, config.settingsAppLocked) {
+        config.settingsAppLocked || installedApps.any { it.isLocked }
+    }
+    val hasActiveDetector = permissionStatus.usageAccessGranted || permissionStatus.accessibilityEnabled
+    val needsEnforcementAction = hasAnyAppLocked && (!hasActiveDetector || !permissionStatus.overlayGranted)
 
     val filteredApps = remember(installedApps, searchQuery, showSystemApps) {
         installedApps.filter { app ->
@@ -130,6 +162,48 @@ fun AppLockerScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (needsEnforcementAction) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = vaultColors.warning.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("applocker_enforcement_warning")
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Warning,
+                                    contentDescription = null,
+                                    tint = vaultColors.warning
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Action Required to Enforce App Lock",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = vaultColors.warning
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = when {
+                                    !hasActiveDetector && !permissionStatus.overlayGranted ->
+                                        "Enable Usage Access (or Accessibility Guard) AND Display Over Other Apps below so locked apps are blocked immediately upon launch."
+                                    !hasActiveDetector ->
+                                        "Enable Usage Access or Accessibility Guard below so SmartAi Locker can detect when a locked app opens."
+                                    else ->
+                                        "Enable Display Over Other Apps below so Android allows SmartAi Locker to bring the lock challenge over locked apps from the background."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+
             // Native Permission Request Handlers Card with Prominent Disclosures
             item {
                 GlassCard(modifier = Modifier.fillMaxWidth(), highlightBorder = true) {
@@ -306,7 +380,8 @@ fun AppLockerScreen(
                         }
                         Switch(
                             checked = config.settingsAppLocked,
-                            onCheckedChange = onToggleSettingsLock
+                            onCheckedChange = onToggleSettingsLock,
+                            modifier = Modifier.testTag("switch_lock_device_settings")
                         )
                     }
                     Spacer(modifier = Modifier.height(10.dp))
@@ -446,7 +521,7 @@ private fun InstalledAppLockRow(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AppDrawableIcon(drawable = app.icon)
+            AppDrawableIcon(packageName = app.packageName, drawable = app.icon)
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -465,20 +540,29 @@ private fun InstalledAppLockRow(
             }
             Switch(
                 checked = app.isLocked,
-                onCheckedChange = onToggle
+                onCheckedChange = onToggle,
+                modifier = Modifier.testTag("app_lock_switch_${app.packageName}")
             )
         }
     }
 }
 
 @Composable
-private fun AppDrawableIcon(drawable: Drawable?) {
-    val bmp = remember(drawable) {
-        runCatching { drawable?.toBitmap(96, 96)?.asImageBitmap() }.getOrNull()
+private fun AppDrawableIcon(packageName: String, drawable: Drawable?) {
+    val cached = remember(packageName) { appIconBitmapCache.get(packageName) }
+    val bmp by produceState<ImageBitmap?>(initialValue = cached, key1 = packageName, key2 = drawable) {
+        if (value != null || drawable == null) return@produceState
+        val decoded = withContext(Dispatchers.Default) {
+            runCatching { drawable.toBitmap(96, 96).asImageBitmap() }.getOrNull()
+        }
+        if (decoded != null) {
+            appIconBitmapCache.put(packageName, decoded)
+            value = decoded
+        }
     }
     if (bmp != null) {
         Image(
-            bitmap = bmp,
+            bitmap = bmp!!,
             contentDescription = null,
             modifier = Modifier
                 .size(42.dp)

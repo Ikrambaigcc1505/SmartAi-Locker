@@ -1,0 +1,129 @@
+package com.example
+
+import android.content.Context
+import android.net.Uri
+import android.provider.MediaStore
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.VaultRepository
+import com.example.security.MediaSourceDeleter
+import com.example.security.VaultCryptoManager
+import kotlinx.coroutines.CancellationException
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import javax.crypto.KeyGenerator
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class VaultCryptoAndHidingTest {
+
+    private fun generateTestAesKey() = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+
+    @Test
+    fun svstream3EnvelopeEncryptionRoundTripHandlesMultiChunkMediaAndReportsProgress() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val destFile = File(context.cacheDir, "test_svstream3.enc")
+        val masterKey = generateTestAesKey()
+        // 1.3 MB payload exercises 3 full 512 KB envelope AES-GCM chunks
+        val payload = ByteArray(1_300_000) { idx -> ((idx * 17 + 13) and 0xFF).toByte() }
+        val progressEvents = mutableListOf<Long>()
+
+        val encryptedPlainLen = VaultCryptoManager.encryptStreamToFileWithMasterKey(
+            inputStream = ByteArrayInputStream(payload),
+            destFile = destFile,
+            masterKey = masterKey,
+            keyStoreRandomIv = false,
+            onProgress = { progressEvents += it }
+        )
+
+        assertEquals(payload.size.toLong(), encryptedPlainLen)
+        assertTrue("Expected SVSTREAM3 encrypted file to exist", destFile.exists())
+        assertTrue("Expected incremental progress callbacks", progressEvents.size >= 3)
+        assertEquals(payload.size.toLong(), progressEvents.last())
+
+        val decryptedOut = ByteArrayOutputStream()
+        val decryptedLen = VaultCryptoManager.decryptFileToStreamWithMasterKey(
+            sourceFile = destFile,
+            outputStream = decryptedOut,
+            masterKey = masterKey
+        )
+
+        assertEquals(payload.size.toLong(), decryptedLen)
+        assertArrayEquals(payload, decryptedOut.toByteArray())
+
+        VaultCryptoManager.secureDeleteFile(destFile)
+        assertFalse(destFile.exists())
+    }
+
+    @Test
+    fun svstream3CancellationThrowsAndWipesPartialOutputFile() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val destFile = File(context.cacheDir, "test_cancelled.enc")
+        val masterKey = generateTestAesKey()
+        val payload = ByteArray(1_200_000) { 0x5A }
+        var chunksSeen = 0
+        var cancelled = false
+
+        try {
+            VaultCryptoManager.encryptStreamToFileWithMasterKey(
+                inputStream = ByteArrayInputStream(payload),
+                destFile = destFile,
+                masterKey = masterKey,
+                keyStoreRandomIv = false,
+                onProgress = {
+                    chunksSeen++
+                },
+                isCancelled = { chunksSeen >= 1 }
+            )
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+
+        assertTrue("Expected CancellationException when transfer is cancelled", cancelled)
+        assertFalse("Partial encrypted file must be wiped on cancellation", destFile.exists())
+    }
+
+    @Test
+    fun duplicateFileNamesAreDeduplicatedCleanly() {
+        val existing = setOf("holiday.mp4", "holiday (1).mp4", "notes")
+        assertEquals("holiday (2).mp4", VaultRepository.deduplicateFileName("holiday.mp4", existing))
+        assertEquals("notes (1)", VaultRepository.deduplicateFileName("notes", existing))
+        assertEquals("unique.pdf", VaultRepository.deduplicateFileName("unique.pdf", existing))
+    }
+
+    @Test
+    fun mediaSourceDeleterResolvesMediaDocumentsUrisAndFailsSafelyOnUnwritableSources() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val videoDocUri = Uri.parse("content://com.android.providers.media.documents/document/video%3A42")
+        val resolvedVideo = MediaSourceDeleter.resolveMediaStoreUri(context, videoDocUri)
+        assertNotNull(resolvedVideo)
+        assertEquals(
+            Uri.withAppendedPath(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "42"),
+            resolvedVideo
+        )
+
+        val imageDocUri = Uri.parse("content://com.android.providers.media.documents/document/image%3A99")
+        val resolvedImage = MediaSourceDeleter.resolveMediaStoreUri(context, imageDocUri)
+        assertEquals(
+            Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "99"),
+            resolvedImage
+        )
+
+        // Read-only unknown content URI cannot be deleted -> must return Failed so repository rolls back
+        val readOnlyUri = Uri.parse("content://com.example.readonly.provider/item/1")
+        val result = MediaSourceDeleter.deleteOriginalSource(context, readOnlyUri)
+        assertTrue(
+            "Expected Failed result on unwritable provider, got $result",
+            result is MediaSourceDeleter.SourceDeleteResult.Failed
+        )
+    }
+}

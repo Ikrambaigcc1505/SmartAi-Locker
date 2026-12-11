@@ -7,31 +7,64 @@ import android.app.PendingIntent
 import android.app.Service
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.SecurityConfigState
 import com.example.data.SecurityPreferences
 import com.example.data.VaultDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class AppLockMonitorService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var lastObservedForeground: String? = null
-    private var lastPromptMs: Long = 0L
+    private var monitorJob: Job? = null
+    private var observerJob: Job? = null
+
+    @Volatile
+    private var cachedLockedPackages: Set<String> = emptySet()
+
+    @Volatile
+    private var cachedConfig: SecurityConfigState = SecurityConfigState()
+
+    @Volatile
+    private var lastQueriedForegroundPackage: String? = null
+
+    @Volatile
+    private var screenInteractive: Boolean = true
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenInteractive = false
+                    AppLockEngine.clearUnlockedSessions()
+                    lastQueriedForegroundPackage = null
+                }
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    screenInteractive = true
+                    AppLockEngine.resetPromptCooldown()
+                }
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -50,6 +83,46 @@ class AppLockMonitorService : Service() {
         }.onFailure { err ->
             Log.w(TAG, "Unable to promote monitor service to foreground: ${err.message}")
             stopSelf()
+            return
+        }
+
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        screenInteractive = powerManager?.isInteractive != false
+
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        ContextCompat.registerReceiver(
+            this,
+            screenStateReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+
+        startStateObservers()
+    }
+
+    private fun startStateObservers() {
+        observerJob?.cancel()
+        observerJob = scope.launch {
+            launch {
+                SecurityPreferences(applicationContext).configFlow.collect { cfg ->
+                    cachedConfig = cfg
+                }
+            }
+            launch {
+                VaultDatabase.getInstance(applicationContext)
+                    .vaultDao()
+                    .observeLockedApps()
+                    .collect { apps ->
+                        cachedLockedPackages = apps
+                            .filter { it.isLocked }
+                            .map { it.packageName }
+                            .toSet()
+                    }
+            }
         }
     }
 
@@ -59,48 +132,59 @@ class AppLockMonitorService : Service() {
     }
 
     private fun startMonitoringLoop() {
-        scope.launch {
+        if (monitorJob?.isActive == true) return
+        monitorJob = scope.launch {
             while (isActive) {
-                runCatching { checkForegroundApp() }
-                delay(1_200L)
+                if (screenInteractive) {
+                    runCatching { checkForegroundApp() }
+                    delay(POLL_INTERVAL_INTERACTIVE_MS)
+                } else {
+                    delay(POLL_INTERVAL_IDLE_MS)
+                }
             }
         }
     }
 
-    private suspend fun checkForegroundApp() {
+    private fun checkForegroundApp() {
+        val cfg = cachedConfig
+        if (!cfg.onboardingCompleted || !cfg.hasMasterPin) return
         if (!SystemPermissionsHelper.hasUsageStatsPermission(applicationContext)) return
-        // Avoid duplicate prompts when AccessibilityService is already active
+        // Avoid duplicate prompts when AccessibilityService is actively intercepting windows.
         if (SystemPermissionsHelper.isAccessibilityServiceEnabled(applicationContext)) return
 
-        val pkg = queryRecentForegroundPackage() ?: return
-        if (pkg == packageName || pkg == "com.android.systemui") return
+        val lockedSet = cachedLockedPackages
+        if (lockedSet.isEmpty() && !cfg.settingsAppLocked) return
 
-        val prefs = SecurityPreferences(applicationContext).configFlow.first()
-        val dao = VaultDatabase.getInstance(applicationContext).vaultDao()
-        val lockedApps = dao.getLockedAppsOnce().filter { it.isLocked }.map { it.packageName }.toSet()
+        val pkg = queryRecentForegroundPackage() ?: lastQueriedForegroundPackage ?: return
+        lastQueriedForegroundPackage = pkg
 
-        val shouldLock = (prefs.settingsAppLocked && pkg == "com.android.settings") ||
-            lockedApps.contains(pkg)
+        val decision = AppLockEngine.evaluateForegroundTransition(
+            foregroundPackage = pkg,
+            ownPackageName = packageName,
+            lockedPackages = lockedSet,
+            settingsLocked = cfg.settingsAppLocked,
+            autoLockSeconds = cfg.autoLockSeconds
+        )
 
-        if (shouldLock && !AppLockAccessibilityService.isPackageTemporarilyUnlocked(pkg)) {
-            val now = System.currentTimeMillis()
-            if (pkg != lastObservedForeground || now - lastPromptMs > 4_000L) {
-                lastObservedForeground = pkg
-                lastPromptMs = now
-                val lockIntent = Intent(applicationContext, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    putExtra(EXTRA_LOCKED_TARGET_PACKAGE, pkg)
-                }
-                startActivity(lockIntent)
+        if (decision is AppLockEngine.EnforcementDecision.Block) {
+            val lockIntent = Intent(applicationContext, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                )
+                putExtra(EXTRA_LOCKED_TARGET_PACKAGE, decision.targetPackage)
             }
+            startActivity(lockIntent)
         }
     }
 
     private fun queryRecentForegroundPackage(): String? {
         val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
         val end = System.currentTimeMillis()
-        val start = end - 5_000L
-        val events = usm.queryEvents(start, end)
+        val lookback = if (lastQueriedForegroundPackage == null) INITIAL_LOOKBACK_MS else RECENT_LOOKBACK_MS
+        val events = usm.queryEvents(end - lookback, end)
         val event = UsageEvents.Event()
         var latestPkg: String? = null
         while (events.hasNextEvent()) {
@@ -124,7 +208,7 @@ class AppLockMonitorService : Service() {
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                 val channel = NotificationChannel(
                     CHANNEL_ID,
-                    "SmartAI App Guard",
+                    "SmartAi App Guard",
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
                     description = getString(R.string.monitor_service_description)
@@ -150,6 +234,7 @@ class AppLockMonitorService : Service() {
             .setContentTitle(getString(R.string.app_name))
             .setContentText("App & Vault guard running locally")
             .setOngoing(true)
+            .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(pi)
             .build()
@@ -158,25 +243,28 @@ class AppLockMonitorService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        super.onDestroy()
+        runCatching { unregisterReceiver(screenStateReceiver) }
+        monitorJob?.cancel()
+        observerJob?.cancel()
         scope.cancel()
+        super.onDestroy()
     }
 
     companion object {
         private const val TAG = "AppLockMonitorService"
         private const val CHANNEL_ID = "smartai_app_guard_channel"
         private const val NOTIFICATION_ID = 7021
+        private const val POLL_INTERVAL_INTERACTIVE_MS = 350L
+        private const val POLL_INTERVAL_IDLE_MS = 1_500L
+        private const val RECENT_LOOKBACK_MS = 10_000L
+        private const val INITIAL_LOOKBACK_MS = 60_000L
         const val EXTRA_LOCKED_TARGET_PACKAGE = "EXTRA_LOCKED_TARGET_PACKAGE"
 
         fun startIfPermitted(context: Context) {
             if (!SystemPermissionsHelper.hasUsageStatsPermission(context)) return
             val intent = Intent(context, AppLockMonitorService::class.java)
             runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
+                ContextCompat.startForegroundService(context, intent)
             }.onFailure { err ->
                 Log.w(TAG, "Background FGS start deferred: ${err.message}")
             }

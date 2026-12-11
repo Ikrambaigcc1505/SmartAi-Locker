@@ -4,8 +4,11 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -47,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -62,6 +66,7 @@ import com.example.ads.AdManager
 import com.example.ads.BannerAdSlot
 import com.example.data.VaultCategory
 import com.example.security.AppLockMonitorService
+import com.example.security.PanicGestureBroadcastReceiver
 import com.example.security.PanicLockEventBus
 import com.example.security.PanicLockSensorService
 import com.example.security.PanicTriggerReason
@@ -73,6 +78,7 @@ import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.LockScreen
 import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.PrivacyGuaranteeScreen
+import com.example.ui.screens.PrivacyPolicyConfig
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SmartAiIntruderScreen
 import com.example.ui.screens.SplashScreen
@@ -129,6 +135,33 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
+            // Return seamlessly to the target app immediately after external app-lock auth passes
+            LaunchedEffect(Unit) {
+                viewModel.externalAppUnlockedEvent.collect {
+                    moveTaskToBack(true)
+                }
+            }
+
+            // Package-scoped BroadcastReceiver for immediate session clearing on panic gesture
+            DisposableEffect(config.panicLockEnabled) {
+                if (!config.panicLockEnabled) {
+                    onDispose { }
+                } else {
+                    val receiver = PanicGestureBroadcastReceiver { reason ->
+                        viewModel.triggerPanicLock(reason)
+                    }
+                    ContextCompat.registerReceiver(
+                        applicationContext,
+                        receiver,
+                        PanicGestureBroadcastReceiver.createIntentFilter(),
+                        ContextCompat.RECEIVER_NOT_EXPORTED
+                    )
+                    onDispose {
+                        runCatching { applicationContext.unregisterReceiver(receiver) }
+                    }
+                }
+            }
+
             // Anti-kill & background AppState observer
             DisposableEffect(Unit) {
                 val observer = LifecycleEventObserver { _, event ->
@@ -172,6 +205,11 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleInterceptIntent(intent: Intent?) {
+        // Public Privacy Policy deep-link or HTTPS URL — works WITHOUT login/PIN authentication
+        if (PrivacyPolicyConfig.isPrivacyPolicyIntent(intent)) {
+            viewModel.openPublicPrivacyPolicy()
+            return
+        }
         if (intent?.getBooleanExtra(PanicLockSensorService.EXTRA_PANIC_LOCK_TRIGGERED, false) == true) {
             val reason = intent.getStringExtra(PanicLockSensorService.EXTRA_PANIC_REASON)
                 ?.let { name -> PanicTriggerReason.entries.firstOrNull { it.name == name } }
@@ -185,6 +223,14 @@ class MainActivity : FragmentActivity() {
     }
 }
 
+private fun navigateToDeviceHome(activity: Activity) {
+    val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+        addCategory(Intent.CATEGORY_HOME)
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+    }
+    runCatching { activity.startActivity(homeIntent) }
+}
+
 @Composable
 private fun SmartAiAppRoot(
     widthSizeClass: WindowWidthSizeClass,
@@ -194,6 +240,7 @@ private fun SmartAiAppRoot(
     lockPhase: AppLockPhase
 ) {
     val config by viewModel.securityConfig.collectAsStateWithLifecycle()
+    val isPublicPrivacyPolicyOpen by viewModel.isPublicPrivacyPolicyOpen.collectAsStateWithLifecycle()
     val failedAttempts by viewModel.failedAttempts.collectAsStateWithLifecycle()
     val authErrorMessage by viewModel.authErrorMessage.collectAsStateWithLifecycle()
     val isDecoySession by viewModel.isDecoySession.collectAsStateWithLifecycle()
@@ -206,16 +253,43 @@ private fun SmartAiAppRoot(
     val aiCandidates by viewModel.aiCandidates.collectAsStateWithLifecycle()
     val previewPayload by viewModel.previewPayload.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val transferProgress by viewModel.transferProgress.collectAsStateWithLifecycle()
+    val pendingDeleteConfirmation by viewModel.pendingDeleteConfirmation.collectAsStateWithLifecycle()
     val isPanicSensorMonitoring by viewModel.isPanicSensorMonitoring.collectAsStateWithLifecycle()
     val statusToast by viewModel.statusToast.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
+    // Android 11+ MediaStore.createDeleteRequest system confirmation launcher for true Gallery hiding
+    val systemDeleteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.onSystemDeleteConfirmationResult(result.resultCode == Activity.RESULT_OK)
+    }
+
+    LaunchedEffect(pendingDeleteConfirmation) {
+        val pending = pendingDeleteConfirmation ?: return@LaunchedEffect
+        runCatching {
+            systemDeleteLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+        }.onFailure {
+            viewModel.onSystemDeleteConfirmationResult(approved = false)
+        }
+    }
+
     LaunchedEffect(statusToast) {
         val msg = statusToast ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
         viewModel.clearStatusToast()
+    }
+
+    // Public Privacy Policy route rendered ABOVE any auth guard (Splash/Onboarding/LockScreen)
+    if (isPublicPrivacyPolicyOpen) {
+        PrivacyGuaranteeScreen(
+            adManager = adManager,
+            onBack = { viewModel.closePublicPrivacyPolicy() }
+        )
+        return
     }
 
     AnimatedContent(
@@ -242,7 +316,8 @@ private fun SmartAiAppRoot(
                             enableBiometric = bio,
                             decoyPin = decoy
                         )
-                    }
+                    },
+                    onOpenPrivacyPolicy = { viewModel.openPublicPrivacyPolicy() }
                 )
             }
 
@@ -255,7 +330,7 @@ private fun SmartAiAppRoot(
                     lockedTargetAppName = lockedTargetAppName,
                     onDismissFakeCrashToHome = {
                         viewModel.dismissLockedTargetAfterCancel()
-                        hostActivity.moveTaskToBack(true)
+                        navigateToDeviceHome(hostActivity)
                     },
                     onCalculatorTrigger = { expr -> viewModel.handleCalculatorEquals(expr) },
                     onPinSubmit = { pin, owner -> viewModel.submitPinAttempt(pin, owner) },
@@ -265,7 +340,8 @@ private fun SmartAiAppRoot(
                     onResetMasterPin = { newPin, len, newPattern ->
                         viewModel.resetMasterPinAndPattern(newPin, len, newPattern)
                     },
-                    onClearError = { viewModel.clearAuthError() }
+                    onClearError = { viewModel.clearAuthError() },
+                    onOpenPrivacyPolicy = { viewModel.openPublicPrivacyPolicy() }
                 )
             }
 
@@ -367,7 +443,7 @@ private fun SmartAiAppRoot(
                         }
 
                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            if (isBusy) {
+                            if (isBusy && transferProgress == null) {
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             }
 
@@ -405,6 +481,9 @@ private fun SmartAiAppRoot(
                                             onOpenSettings = {
                                                 navController.navigate(VaultRoute.Settings)
                                             },
+                                            onOpenPrivacyPolicy = {
+                                                navController.navigate(VaultRoute.PrivacyGuarantee)
+                                            },
                                             onLockNow = { viewModel.lockVaultNow() }
                                         )
                                     }
@@ -419,6 +498,9 @@ private fun SmartAiAppRoot(
                                         VaultCategoryScreen(
                                             category = category,
                                             items = catItems,
+                                            transferProgress = transferProgress,
+                                            onCancelTransfer = { viewModel.cancelActiveTransfer() },
+                                            onLoadThumbnail = { item -> viewModel.loadVaultThumbnail(item) },
                                             onBack = {
                                                 adManager.maybeShowInterstitial(hostActivity) {
                                                     navController.popBackStack()

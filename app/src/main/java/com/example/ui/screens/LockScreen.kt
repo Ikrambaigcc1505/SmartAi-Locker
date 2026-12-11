@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -69,12 +71,18 @@ fun LockScreen(
     onBiometricUnlock: () -> Unit,
     onVerifySecurityQuestions: suspend (String, String) -> Boolean,
     onResetMasterPin: (newPin: String, pinLength: Int, newPattern: String?) -> Unit,
-    onClearError: () -> Unit
+    onClearError: () -> Unit,
+    onOpenPrivacyPolicy: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activity = context as? FragmentActivity
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+
+    // Prevent Back button from dismissing the lock overlay and exposing the locked app underneath.
+    BackHandler(enabled = lockedTargetAppName != null) {
+        onDismissFakeCrashToHome()
+    }
 
     var bypassCalculatorDisguise by remember(config.disguiseMode) { mutableStateOf(false) }
     var fakeCrashBypassed by remember(lockedTargetAppName) { mutableStateOf(false) }
@@ -261,6 +269,18 @@ fun LockScreen(
                 modifier = Modifier.testTag("forgot_pin_button")
             ) {
                 Text("Forgot PIN / Pattern? Offline Recovery")
+            }
+            TextButton(
+                onClick = onOpenPrivacyPolicy,
+                modifier = Modifier.testTag("lock_privacy_policy_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Policy,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Privacy Policy")
             }
         }
     }

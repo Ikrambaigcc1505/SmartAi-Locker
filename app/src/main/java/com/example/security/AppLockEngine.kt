@@ -1,0 +1,183 @@
+package com.example.security
+
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Centralized, thread-safe App Lock enforcement engine shared by
+ * AppLockAccessibilityService, AppLockMonitorService, BootCompletedReceiver, and MainViewModel.
+ *
+ * Prevents bypass via Recent Apps, quick re-entry, screen-off resume, or settings toggles.
+ */
+object AppLockEngine {
+
+    data class UnlockedSession(
+        val packageName: String,
+        val unlockedAtMs: Long,
+        @Volatile var leftForegroundAtMs: Long? = null
+    )
+
+    sealed interface EnforcementDecision {
+        data object Allow : EnforcementDecision
+        data class Block(val targetPackage: String) : EnforcementDecision
+    }
+
+    private const val PROMPT_DEBOUNCE_MS = 650L
+
+    private val settingsPackages = setOf(
+        "com.android.settings",
+        "com.samsung.android.settings",
+        "com.coloros.settings",
+        "com.oplus.settings"
+    )
+
+    private val unlockedSessions = ConcurrentHashMap<String, UnlockedSession>()
+
+    @Volatile
+    private var lastObservedForegroundPackage: String? = null
+
+    @Volatile
+    private var lastPromptPackage: String? = null
+
+    @Volatile
+    private var lastPromptAtMs: Long = 0L
+
+    fun markPackageTemporarilyUnlocked(
+        packageName: String,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        unlockedSessions[packageName] = UnlockedSession(
+            packageName = packageName,
+            unlockedAtMs = nowMs,
+            leftForegroundAtMs = null
+        )
+        lastObservedForegroundPackage = packageName
+        if (lastPromptPackage == packageName) {
+            lastPromptPackage = null
+            lastPromptAtMs = 0L
+        }
+    }
+
+    fun revokePackageUnlock(packageName: String) {
+        unlockedSessions.remove(packageName)
+        if (lastPromptPackage == packageName) {
+            lastPromptPackage = null
+            lastPromptAtMs = 0L
+        }
+    }
+
+    fun isPackageTemporarilyUnlocked(
+        packageName: String,
+        autoLockSeconds: Int = 0,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val session = unlockedSessions[packageName] ?: return false
+        val leftAt = session.leftForegroundAtMs ?: return true
+        if (autoLockSeconds <= 0) {
+            unlockedSessions.remove(packageName)
+            return false
+        }
+        val elapsedMs = nowMs - leftAt
+        return if (elapsedMs >= autoLockSeconds * 1000L) {
+            unlockedSessions.remove(packageName)
+            false
+        } else {
+            true
+        }
+    }
+
+    fun clearUnlockedSessions() {
+        unlockedSessions.clear()
+        lastPromptPackage = null
+        lastPromptAtMs = 0L
+    }
+
+    fun resetPromptCooldown() {
+        lastPromptPackage = null
+        lastPromptAtMs = 0L
+    }
+
+    /**
+     * Evaluates a foreground package observation and decides whether to block with authentication.
+     *
+     * Security guarantees:
+     * - Leaving a temporarily unlocked app (to Launcher, Recents, or another app) immediately
+     *   revokes its unlock session when autoLockSeconds == 0, or starts its background countdown.
+     * - Re-entering a locked app after leaving (even within < 1 second) resets the prompt cooldown
+     *   so rapid re-entry can never bypass authentication.
+     * - Protected system settings packages are enforced whenever settingsLocked is enabled.
+     */
+    @Synchronized
+    fun evaluateForegroundTransition(
+        foregroundPackage: String,
+        ownPackageName: String,
+        lockedPackages: Set<String>,
+        settingsLocked: Boolean,
+        autoLockSeconds: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ): EnforcementDecision {
+        if (foregroundPackage.isBlank()) return EnforcementDecision.Allow
+
+        // SmartAi Locker itself is never intercepted as an external locked app.
+        if (foregroundPackage == ownPackageName) {
+            return EnforcementDecision.Allow
+        }
+
+        // Ignore transient status-bar/notification-shade overlay events so unlocked sessions
+        // aren't spuriously revoked when a heads-up notification appears, UNLESS switching
+        // away to another real app or launcher.
+        if (foregroundPackage == "com.android.systemui") {
+            return EnforcementDecision.Allow
+        }
+
+        val previousPkg = lastObservedForegroundPackage
+        if (previousPkg != null && previousPkg != foregroundPackage) {
+            // The user moved away from previousPkg (e.g., to Launcher, Recents, or another app).
+            val prevSession = unlockedSessions[previousPkg]
+            if (prevSession != null) {
+                if (autoLockSeconds <= 0) {
+                    unlockedSessions.remove(previousPkg)
+                } else if (prevSession.leftForegroundAtMs == null) {
+                    prevSession.leftForegroundAtMs = nowMs
+                }
+            }
+            // Clear prompt debounce whenever foreground changes so rapid re-entry ALWAYS blocks.
+            if (lastPromptPackage == previousPkg) {
+                lastPromptPackage = null
+                lastPromptAtMs = 0L
+            }
+        }
+        lastObservedForegroundPackage = foregroundPackage
+
+        val isProtectedSettings = settingsLocked && settingsPackages.contains(foregroundPackage)
+        val shouldLock = isProtectedSettings || lockedPackages.contains(foregroundPackage)
+        if (!shouldLock) {
+            return EnforcementDecision.Allow
+        }
+
+        // Check if package has a still-valid temporary unlock session.
+        val session = unlockedSessions[foregroundPackage]
+        if (session != null) {
+            val leftAt = session.leftForegroundAtMs
+            if (leftAt == null) {
+                return EnforcementDecision.Allow
+            }
+            if (autoLockSeconds > 0 && (nowMs - leftAt) < autoLockSeconds * 1000L) {
+                session.leftForegroundAtMs = null
+                return EnforcementDecision.Allow
+            }
+            // Expired or instant-lock mode: revoke and challenge!
+            unlockedSessions.remove(foregroundPackage)
+        }
+
+        // Short debounce only while the lock screen activity is actively launching for the SAME package.
+        if (lastPromptPackage == foregroundPackage && (nowMs - lastPromptAtMs) < PROMPT_DEBOUNCE_MS) {
+            return EnforcementDecision.Allow
+        }
+
+        lastPromptPackage = foregroundPackage
+        lastPromptAtMs = nowMs
+        return EnforcementDecision.Block(foregroundPackage)
+    }
+
+    fun isSettingsPackage(packageName: String): Boolean = settingsPackages.contains(packageName)
+}

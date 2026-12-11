@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pattern
+import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -63,7 +64,8 @@ fun OnboardingScreen(
         a2: String,
         biometric: Boolean,
         decoyPin: String?
-    ) -> Unit
+    ) -> Unit,
+    onOpenPrivacyPolicy: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val biometricSupported = remember { BiometricAuthHelper.isBiometricAvailable(context) }
@@ -476,6 +478,20 @@ fun OnboardingScreen(
                         }
                     }
                 }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            TextButton(
+                onClick = onOpenPrivacyPolicy,
+                modifier = Modifier.testTag("onboarding_privacy_policy_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Policy,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Privacy Policy")
             }
         }
     }

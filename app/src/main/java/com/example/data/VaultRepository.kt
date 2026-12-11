@@ -2,12 +2,18 @@ package com.example.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.IntentSender
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.util.LruCache
+import com.example.security.MediaSourceDeleter
 import com.example.security.VaultCryptoManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -29,6 +35,16 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
+sealed interface VaultImportOutcome {
+    data class Hidden(val entity: VaultItemEntity) : VaultImportOutcome
+    data class PendingDeleteConfirmation(
+        val entity: VaultItemEntity,
+        val intentSender: IntentSender,
+        val mediaUri: Uri
+    ) : VaultImportOutcome
+    data class Failed(val reason: String) : VaultImportOutcome
+}
+
 class VaultRepository(
     private val context: Context,
     private val dao: VaultDao,
@@ -38,11 +54,16 @@ class VaultRepository(
     private val encryptedVaultDir: File
         get() = File(context.filesDir, "vault_encrypted").apply { mkdirs() }
 
+    private val encryptedThumbsDir: File
+        get() = File(context.filesDir, "vault_thumbs").apply { mkdirs() }
+
     private val intruderDir: File
         get() = File(context.filesDir, "intruder_encrypted").apply { mkdirs() }
 
     private val streamCacheDir: File
         get() = File(context.cacheDir, "vault_stream").apply { mkdirs() }
+
+    private val thumbnailCache = LruCache<String, Bitmap>(64)
 
     private val backupJson = Json {
         ignoreUnknownKeys = true
@@ -60,11 +81,26 @@ class VaultRepository(
 
     fun observeIntruderLogs(): Flow<List<IntruderLogEntity>> = dao.observeIntruderLogs()
 
-    suspend fun importFromUri(
+    /**
+     * Encrypts and moves [uri] into SmartAi Locker's private sandbox using atomic staging (.tmp -> .enc),
+     * generates an encrypted preview thumbnail, and removes the original from Gallery/MediaStore/SAF.
+     *
+     * Strict vault integrity guarantee:
+     * - If the original file cannot be removed (or deletion is denied/cancelled), the encrypted copy
+     *   is rolled back immediately and an explicit failure is returned so the user is never told a
+     *   file was hidden while it remains visible in Gallery.
+     */
+    suspend fun importAndHideFromUri(
         uri: Uri,
-        targetCategory: VaultCategory? = null
-    ): Result<VaultItemEntity> = withContext(Dispatchers.IO) {
-        runCatching {
+        targetCategory: VaultCategory? = null,
+        onProgress: ((bytesProcessed: Long, totalBytes: Long) -> Unit)? = null,
+        isCancelled: () -> Boolean = { false }
+    ): VaultImportOutcome = withContext(Dispatchers.IO) {
+        var stagingFile: File? = null
+        var finalEncFile: File? = null
+        var thumbFile: File? = null
+
+        try {
             var displayName = "vault_${System.currentTimeMillis()}"
             var reportedSize = 0L
             context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
@@ -72,10 +108,10 @@ class VaultRepository(
                     val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
                     if (nameIdx >= 0) {
-                        displayName = cursor.getString(nameIdx) ?: displayName
+                        displayName = cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: displayName
                     }
                     if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
-                        reportedSize = cursor.getLong(sizeIdx)
+                        reportedSize = cursor.getLong(sizeIdx).coerceAtLeast(0L)
                     }
                 }
             }
@@ -85,11 +121,13 @@ class VaultRepository(
 
             val id = UUID.randomUUID().toString()
             val encFileName = "$id.enc"
-            val destFile = File(encryptedVaultDir, encFileName)
+            stagingFile = File(encryptedVaultDir, "$id.enc.tmp")
+            finalEncFile = File(encryptedVaultDir, encFileName)
+            thumbFile = File(encryptedThumbsDir, "$id.thumb.enc")
 
             var snippet: String? = null
             val streamedSize = context.contentResolver.openInputStream(uri)?.use { rawIn ->
-                val bis = BufferedInputStream(rawIn, 64 * 1024)
+                val bis = BufferedInputStream(rawIn, 256 * 1024)
                 if (mimeType.startsWith("text/") || mimeType == "application/pdf") {
                     bis.mark(4096)
                     val probe = ByteArray(4096)
@@ -99,10 +137,26 @@ class VaultRepository(
                     }
                     bis.reset()
                 }
-                VaultCryptoManager.encryptStreamToFile(bis, destFile)
-            } ?: error("Unable to read selected file.")
+                VaultCryptoManager.encryptStreamToFile(
+                    inputStream = bis,
+                    destFile = stagingFile,
+                    onProgress = { bytes -> onProgress?.invoke(bytes, reportedSize) },
+                    isCancelled = isCancelled
+                )
+            } ?: return@withContext VaultImportOutcome.Failed("Unable to open selected file for reading.")
 
-            val finalSize = if (streamedSize > 0L) streamedSize else reportedSize
+            if (streamedSize <= 0L || !stagingFile.exists() || stagingFile.length() <= 0L) {
+                VaultCryptoManager.secureDeleteFile(stagingFile)
+                return@withContext VaultImportOutcome.Failed("Selected file is empty or unreadable.")
+            }
+
+            // Atomic move from .tmp to final .enc
+            if (!stagingFile.renameTo(finalEncFile)) {
+                stagingFile.copyTo(finalEncFile, overwrite = true)
+                VaultCryptoManager.secureDeleteFile(stagingFile)
+            }
+
+            val finalSize = streamedSize
             val aiResult = SmartAiClassifier.classifyFileMetadata(
                 displayName = displayName,
                 mimeType = mimeType,
@@ -110,6 +164,20 @@ class VaultRepository(
                 sizeBytes = finalSize
             )
             val resolvedCategory = targetCategory ?: aiResult.recommendedCategory
+
+            // Deduplicate duplicate filenames in the same category cleanly
+            val existingNames = dao.getAllItemsOnce()
+                .filter { !it.isSoftDeleted && it.category == resolvedCategory.name }
+                .map { it.originalName }
+                .toSet()
+            val uniqueDisplayName = deduplicateFileName(displayName, existingNames)
+
+            // Generate encrypted 256px preview thumbnail off-UI-thread for fast list rendering
+            if (resolvedCategory == VaultCategory.PHOTOS || resolvedCategory == VaultCategory.VIDEOS) {
+                runCatching {
+                    generateEncryptedThumbnail(uri, resolvedCategory, thumbFile)
+                }
+            }
 
             val folderHint = when (resolvedCategory) {
                 VaultCategory.PHOTOS -> "Pictures/SmartAI"
@@ -121,7 +189,7 @@ class VaultRepository(
             val entity = VaultItemEntity(
                 id = id,
                 category = resolvedCategory.name,
-                originalName = displayName,
+                originalName = uniqueDisplayName,
                 mimeType = mimeType,
                 sizeBytes = finalSize,
                 encryptedFileName = encFileName,
@@ -130,9 +198,113 @@ class VaultRepository(
                 aiConfidence = aiResult.confidence,
                 isSoftDeleted = false
             )
-            dao.upsertItem(entity)
-            entity
+
+            // Remove original file from public Gallery / MediaStore / Documents so it is truly hidden
+            when (val deleteResult = MediaSourceDeleter.deleteOriginalSource(context, uri)) {
+                is MediaSourceDeleter.SourceDeleteResult.Deleted -> {
+                    dao.upsertItem(entity)
+                    VaultImportOutcome.Hidden(entity)
+                }
+
+                is MediaSourceDeleter.SourceDeleteResult.RequiresSystemConfirmation -> {
+                    // Do NOT commit to Room until Android confirms the original file was deleted
+                    VaultImportOutcome.PendingDeleteConfirmation(
+                        entity = entity,
+                        intentSender = deleteResult.intentSender,
+                        mediaUri = deleteResult.mediaUri
+                    )
+                }
+
+                is MediaSourceDeleter.SourceDeleteResult.Failed -> {
+                    // Strict rollback: wipe staged vault payload & thumbnail so we never report false success
+                    VaultCryptoManager.secureDeleteFile(finalEncFile)
+                    VaultCryptoManager.secureDeleteFile(thumbFile)
+                    VaultImportOutcome.Failed(deleteResult.reason)
+                }
+            }
+        } catch (t: Throwable) {
+            stagingFile?.let { VaultCryptoManager.secureDeleteFile(it) }
+            finalEncFile?.let { VaultCryptoManager.secureDeleteFile(it) }
+            thumbFile?.let { VaultCryptoManager.secureDeleteFile(it) }
+            VaultImportOutcome.Failed(t.localizedMessage ?: "Failed to encrypt and hide file.")
         }
+    }
+
+    suspend fun finalizePendingImport(entity: VaultItemEntity, mediaUri: Uri) = withContext(Dispatchers.IO) {
+        dao.upsertItem(entity)
+        MediaSourceDeleter.notifyMediaChanged(context, mediaUri)
+    }
+
+    suspend fun rollbackPendingImport(entity: VaultItemEntity) = withContext(Dispatchers.IO) {
+        VaultCryptoManager.secureDeleteFile(File(encryptedVaultDir, entity.encryptedFileName))
+        VaultCryptoManager.secureDeleteFile(File(encryptedThumbsDir, "${entity.id}.thumb.enc"))
+        thumbnailCache.remove(entity.id)
+        dao.deleteItemPermanently(entity.id)
+    }
+
+    private fun generateEncryptedThumbnail(uri: Uri, category: VaultCategory, destThumbFile: File) {
+        val rawBitmap: Bitmap? = when (category) {
+            VaultCategory.PHOTOS -> {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, bounds)
+                }
+                if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                    val sample = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 256, 256)
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    context.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, opts)
+                    }
+                } else null
+            }
+            VaultCategory.VIDEOS -> {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, uri)
+                    val frame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(
+                            0L,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            256,
+                            256
+                        )
+                    } else {
+                        retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    }
+                    frame
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }
+            else -> null
+        }
+
+        if (rawBitmap != null) {
+            try {
+                val baos = ByteArrayOutputStream()
+                rawBitmap.compress(Bitmap.CompressFormat.JPEG, 78, baos)
+                val jpegBytes = baos.toByteArray()
+                if (jpegBytes.isNotEmpty()) {
+                    VaultCryptoManager.encryptToFile(jpegBytes, destThumbFile)
+                }
+            } finally {
+                rawBitmap.recycle()
+            }
+        }
+    }
+
+    suspend fun loadThumbnailBitmap(item: VaultItemEntity): Bitmap? = withContext(Dispatchers.IO) {
+        thumbnailCache.get(item.id)?.let { return@withContext it }
+        val thumbFile = File(encryptedThumbsDir, "${item.id}.thumb.enc")
+        if (!thumbFile.exists()) return@withContext null
+        runCatching {
+            val bytes = VaultCryptoManager.decryptFromFile(thumbFile)
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            if (bmp != null) {
+                thumbnailCache.put(item.id, bmp)
+            }
+            bmp
+        }.getOrNull()
     }
 
     suspend fun readDecryptedBytes(item: VaultItemEntity): ByteArray = withContext(Dispatchers.IO) {
@@ -142,27 +314,45 @@ class VaultRepository(
     }
 
     /**
-     * Streams decrypted bytes in 64 KB AES-GCM chunks directly into a temp playback file
+     * Streams decrypted bytes in 512 KB AES-GCM chunks directly into a temp playback file
      * so 4K videos and large PDFs never load whole-file byte arrays into RAM.
      */
-    suspend fun createTempStreamFile(item: VaultItemEntity): File = withContext(Dispatchers.IO) {
+    suspend fun createTempStreamFile(
+        item: VaultItemEntity,
+        onProgress: ((Long, Long) -> Unit)? = null,
+        isCancelled: () -> Boolean = { false }
+    ): File = withContext(Dispatchers.IO) {
         val encFile = File(encryptedVaultDir, item.encryptedFileName)
         require(encFile.exists()) { "Encrypted vault payload is missing." }
         val ext = item.originalName.substringAfterLast('.', "tmp")
         val tempFile = File(streamCacheDir, "${item.id}.$ext")
-        FileOutputStream(tempFile).use { fos ->
-            BufferedOutputStream(fos, 64 * 1024).use { bos ->
-                VaultCryptoManager.decryptFileToStream(encFile, bos)
+        try {
+            FileOutputStream(tempFile).use { fos ->
+                BufferedOutputStream(fos, 256 * 1024).use { bos ->
+                    VaultCryptoManager.decryptFileToStream(
+                        sourceFile = encFile,
+                        outputStream = bos,
+                        onProgress = { bytes -> onProgress?.invoke(bytes, item.sizeBytes) },
+                        isCancelled = isCancelled
+                    )
+                }
             }
+            tempFile
+        } catch (t: Throwable) {
+            VaultCryptoManager.secureDeleteFile(tempFile)
+            throw t
         }
-        tempFile
     }
 
-    fun clearTempStreamCache() {
+    suspend fun clearTempStreamCache() = withContext(Dispatchers.IO) {
         streamCacheDir.listFiles()?.forEach { VaultCryptoManager.secureDeleteFile(it) }
     }
 
-    suspend fun unhideAndRestoreToDevice(item: VaultItemEntity): Result<String> =
+    suspend fun unhideAndRestoreToDevice(
+        item: VaultItemEntity,
+        onProgress: ((Long, Long) -> Unit)? = null,
+        isCancelled: () -> Boolean = { false }
+    ): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val encFile = File(encryptedVaultDir, item.encryptedFileName)
@@ -176,10 +366,17 @@ class VaultRepository(
                     displayName = item.originalName,
                     mimeType = item.mimeType
                 ) { outStream ->
-                    VaultCryptoManager.decryptFileToStream(encFile, outStream)
+                    VaultCryptoManager.decryptFileToStream(
+                        sourceFile = encFile,
+                        outputStream = outStream,
+                        onProgress = { bytes -> onProgress?.invoke(bytes, item.sizeBytes) },
+                        isCancelled = isCancelled
+                    )
                 }
 
                 VaultCryptoManager.secureDeleteFile(encFile)
+                VaultCryptoManager.secureDeleteFile(File(encryptedThumbsDir, "${item.id}.thumb.enc"))
+                thumbnailCache.remove(item.id)
                 dao.deleteItemPermanently(item.id)
                 restoredLocationLabel
             }
@@ -227,11 +424,14 @@ class VaultRepository(
                     ?: error("MediaStore primary collection returned null")
                 try {
                     resolver.openOutputStream(targetUri)?.use { out ->
-                        streamWriter(out)
+                        BufferedOutputStream(out, 256 * 1024).use { bos ->
+                            streamWriter(bos)
+                        }
                     } ?: error("Could not open MediaStore output stream.")
                     values.clear()
                     values.put(MediaStore.MediaColumns.IS_PENDING, 0)
                     resolver.update(targetUri, values, null, null)
+                    MediaSourceDeleter.notifyMediaChanged(context, targetUri)
                 } catch (t: Throwable) {
                     runCatching { resolver.delete(targetUri, null, null) }
                     throw t
@@ -250,22 +450,38 @@ class VaultRepository(
             }
             val fallbackUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: error("Could not restore file to device storage.")
-            resolver.openOutputStream(fallbackUri)?.use { out ->
-                streamWriter(out)
-            } ?: error("Could not write restored file stream.")
-            values.clear()
-            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-            resolver.update(fallbackUri, values, null, null)
+            try {
+                resolver.openOutputStream(fallbackUri)?.use { out ->
+                    BufferedOutputStream(out, 256 * 1024).use { bos ->
+                        streamWriter(bos)
+                    }
+                } ?: error("Could not write restored file stream.")
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                resolver.update(fallbackUri, values, null, null)
+                MediaSourceDeleter.notifyMediaChanged(context, fallbackUri)
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(fallbackUri, null, null) }
+                throw t
+            }
             return downloadsFallback
         } else {
             @Suppress("DEPRECATION")
             val baseDir = Environment.getExternalStoragePublicDirectory(publicDirType)
             val outDir = File(baseDir, "SmartAI").apply { mkdirs() }
-            val outFile = File(outDir, displayName)
-            FileOutputStream(outFile).use { fos ->
-                BufferedOutputStream(fos, 64 * 1024).use { bos ->
-                    streamWriter(bos)
+            val existing = outDir.list()?.toSet() ?: emptySet()
+            val uniqueName = deduplicateFileName(displayName, existing)
+            val outFile = File(outDir, uniqueName)
+            try {
+                FileOutputStream(outFile).use { fos ->
+                    BufferedOutputStream(fos, 256 * 1024).use { bos ->
+                        streamWriter(bos)
+                    }
                 }
+                MediaSourceDeleter.scanRestoredFile(context, outFile.absolutePath, mimeType)
+            } catch (t: Throwable) {
+                VaultCryptoManager.secureDeleteFile(outFile)
+                throw t
             }
             return "$publicDirType/SmartAI"
         }
@@ -281,6 +497,8 @@ class VaultRepository(
 
     suspend fun permanentDeleteItem(item: VaultItemEntity) = withContext(Dispatchers.IO) {
         VaultCryptoManager.secureDeleteFile(File(encryptedVaultDir, item.encryptedFileName))
+        VaultCryptoManager.secureDeleteFile(File(encryptedThumbsDir, "${item.id}.thumb.enc"))
+        thumbnailCache.remove(item.id)
         dao.deleteItemPermanently(item.id)
     }
 
@@ -407,7 +625,7 @@ class VaultRepository(
 
             fun writeArchiveTo(rawOut: OutputStream) {
                 VaultCryptoManager.openStreamingBackupOutput(rawOut, passphrase).use { encOut ->
-                    ZipOutputStream(BufferedOutputStream(encOut, 64 * 1024)).use { zos ->
+                    ZipOutputStream(BufferedOutputStream(encOut, 256 * 1024)).use { zos ->
                         zos.putNextEntry(ZipEntry("manifest.json"))
                         zos.write(manifestBytes)
                         zos.closeEntry()
@@ -498,7 +716,7 @@ class VaultRepository(
         var manifest: SmartVaultBackupManifest? = null
         val restoredFileIds = mutableSetOf<String>()
 
-        ZipInputStream(BufferedInputStream(decryptedZipStream, 64 * 1024)).use { zis ->
+        ZipInputStream(BufferedInputStream(decryptedZipStream, 256 * 1024)).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
                 when {
@@ -605,5 +823,32 @@ class VaultRepository(
         override fun read(): Int = delegate.read()
         override fun read(b: ByteArray, off: Int, len: Int): Int = delegate.read(b, off, len)
         override fun close() { /* Managed by outer ZipInputStream.closeEntry() */ }
+    }
+
+    companion object {
+        internal fun deduplicateFileName(desiredName: String, existingNames: Set<String>): String {
+            if (desiredName !in existingNames) return desiredName
+            val dotIdx = desiredName.lastIndexOf('.')
+            val base = if (dotIdx > 0) desiredName.substring(0, dotIdx) else desiredName
+            val ext = if (dotIdx > 0) desiredName.substring(dotIdx) else ""
+            var counter = 1
+            while (true) {
+                val candidate = "$base ($counter)$ext"
+                if (candidate !in existingNames) return candidate
+                counter++
+            }
+        }
+
+        private fun calculateInSampleSize(width: Int, height: Int, reqWidth: Int, reqHeight: Int): Int {
+            var inSampleSize = 1
+            if (height > reqHeight || width > reqWidth) {
+                val halfHeight = height / 2
+                val halfWidth = width / 2
+                while ((halfHeight / inSampleSize) >= reqHeight && (halfWidth / inSampleSize) >= reqWidth) {
+                    inSampleSize *= 2
+                }
+            }
+            return inSampleSize.coerceAtLeast(1)
+        }
     }
 }

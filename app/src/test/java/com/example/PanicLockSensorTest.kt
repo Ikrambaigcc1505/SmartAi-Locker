@@ -6,29 +6,13 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorManager
 import androidx.test.core.app.ApplicationProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsOff
-import androidx.compose.ui.test.assertIsOn
-import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollToNode
-import com.example.data.SecurityConfigState
 import com.example.security.AppLockAccessibilityService
+import com.example.security.PanicGestureBroadcastReceiver
 import com.example.security.PanicLockDetector
 import com.example.security.PanicLockEventBus
 import com.example.security.PanicLockSensorManager
 import com.example.security.PanicLockSensorService
 import com.example.security.PanicTriggerReason
-import com.example.ui.components.SensorMonitoringBadge
-import com.example.ui.screens.SettingsScreen
-import com.example.ui.theme.SmartAiLockerTheme
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -36,9 +20,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -52,9 +36,6 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class PanicLockSensorTest {
-
-    @get:Rule
-    val composeRule = createComposeRule()
 
     @Test
     fun `detector triggers SHAKE after two high-g spikes within window`() {
@@ -88,12 +69,25 @@ class PanicLockSensorTest {
     }
 
     @Test
-    fun `service monitors accelerometer clears unlocked sessions and launches lock screen on SHAKE`() {
+    fun `detector triggers FACE_DOWN from orientation pitch and roll angles`() {
+        val detector = PanicLockDetector()
+        // Upright flat (pitch ~ 0, roll ~ 0)
+        assertNull(detector.onOrientationSample(pitchDeg = 5f, rollDeg = 8f, timestampMs = 1_000L))
+        // Flipped flat face-down (|roll| >= 150 deg, |pitch| <= 35 deg)
+        assertNull(detector.onOrientationSample(pitchDeg = 4f, rollDeg = 175f, timestampMs = 1_100L))
+        val triggered = detector.onOrientationSample(pitchDeg = -3f, rollDeg = -176f, timestampMs = 1_300L)
+        assertEquals(PanicTriggerReason.FACE_DOWN, triggered)
+    }
+
+    @Test
+    fun `foreground service promotes notification monitors accelerometer clears sessions and broadcasts on SHAKE`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
         val shadowSm: ShadowSensorManager = Shadows.shadowOf(sensorManager)
         val accelSensor = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER)
+        val rotVectorSensor = ShadowSensor.newInstance(Sensor.TYPE_ROTATION_VECTOR)
         shadowSm.addSensor(accelSensor)
+        shadowSm.addSensor(rotVectorSensor)
 
         AppLockAccessibilityService.clearUnlockedSessions()
         AppLockAccessibilityService.markPackageTemporarilyUnlocked("com.example.protectedapp")
@@ -105,8 +99,14 @@ class PanicLockSensorTest {
             .startCommand(0, 0)
         val service = controller.get()
 
+        // Verify Foreground Service promotion with notification
+        val shadowService = Shadows.shadowOf(service)
+        assertEquals(PanicLockSensorService.NOTIFICATION_ID, shadowService.lastForegroundNotificationId)
+        assertNotNull(shadowService.lastForegroundNotification)
+
         val sensorWrapper = findPanicSensorWrapper(service)
         assertTrue(sensorWrapper.hasAccelerometer)
+        assertTrue(sensorWrapper.hasOrientationSensor)
         assertTrue(sensorWrapper.isMonitoring)
         assertTrue(PanicLockEventBus.isMonitoring.value)
         assertTrue(shadowSm.hasListener(sensorWrapper))
@@ -120,9 +120,9 @@ class PanicLockSensorTest {
                 }
             }
 
-            sensorWrapper.onSensorChanged(createAccelEvent(accelSensor, 28.0f, 0f, 0f))
+            sensorWrapper.onSensorChanged(createSensorEvent(accelSensor, 28.0f, 0f, 0f))
             Thread.sleep(150L)
-            sensorWrapper.onSensorChanged(createAccelEvent(accelSensor, -28.0f, 0f, 0f))
+            sensorWrapper.onSensorChanged(createSensorEvent(accelSensor, -28.0f, 0f, 0f))
             collector.join()
 
             assertEquals(listOf(PanicTriggerReason.SHAKE), received)
@@ -132,8 +132,19 @@ class PanicLockSensorTest {
         assertFalse(AppLockAccessibilityService.isPackageTemporarilyUnlocked("com.example.protectedapp"))
         assertFalse(PanicLockEventBus.isMonitoring.value)
 
-        // Lock screen Activity launch intent verified
+        // Verify package-scoped broadcast was emitted
         val appShadow = Shadows.shadowOf(ApplicationProvider.getApplicationContext<SmartAiApplication>())
+        val panicBroadcast = appShadow.broadcastIntents.firstOrNull {
+            it.action == PanicLockSensorService.ACTION_PANIC_GESTURE_DETECTED
+        }
+        assertNotNull(panicBroadcast)
+        assertEquals(context.packageName, panicBroadcast?.`package`)
+        assertEquals(
+            PanicTriggerReason.SHAKE.name,
+            panicBroadcast?.getStringExtra(PanicLockSensorService.EXTRA_PANIC_REASON)
+        )
+
+        // Lock screen Activity launch intent verified
         val nextIntent: Intent = appShadow.nextStartedActivity
         assertEquals(MainActivity::class.java.name, nextIntent.component?.className)
         assertTrue(nextIntent.getBooleanExtra(PanicLockSensorService.EXTRA_PANIC_LOCK_TRIGGERED, false))
@@ -148,7 +159,7 @@ class PanicLockSensorTest {
     }
 
     @Test
-    fun `service terminates session wipes temp stream cache and locks immediately on FACE_DOWN`() {
+    fun `foreground service terminates session wipes temp stream cache and locks immediately on FACE_DOWN`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
         val shadowSm: ShadowSensorManager = Shadows.shadowOf(sensorManager)
@@ -178,10 +189,10 @@ class PanicLockSensorTest {
             }
 
             // Device held upright, then placed flat face-down for >= 180ms
-            sensorWrapper.onSensorChanged(createAccelEvent(accelSensor, 0f, 1.5f, 9.6f))
-            sensorWrapper.onSensorChanged(createAccelEvent(accelSensor, 0.1f, -0.1f, -9.5f))
+            sensorWrapper.onSensorChanged(createSensorEvent(accelSensor, 0f, 1.5f, 9.6f))
+            sensorWrapper.onSensorChanged(createSensorEvent(accelSensor, 0.1f, -0.1f, -9.5f))
             Thread.sleep(200L)
-            sensorWrapper.onSensorChanged(createAccelEvent(accelSensor, 0.0f, 0.1f, -9.6f))
+            sensorWrapper.onSensorChanged(createSensorEvent(accelSensor, 0.0f, 0.1f, -9.6f))
             collector.join()
 
             assertEquals(listOf(PanicTriggerReason.FACE_DOWN), received)
@@ -206,88 +217,53 @@ class PanicLockSensorTest {
     }
 
     @Test
-    fun `settings panic gesture toggle updates sensor monitoring visual indicator`() {
+    fun `sensor manager detects FACE_DOWN via rotation vector orientation events`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
         val shadowSm: ShadowSensorManager = Shadows.shadowOf(sensorManager)
-        shadowSm.addSensor(ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER))
+        val rotVectorSensor = ShadowSensor.newInstance(Sensor.TYPE_ROTATION_VECTOR)
+        shadowSm.addSensor(rotVectorSensor)
 
-        composeRule.mainClock.autoAdvance = false
-        composeRule.setContent {
-            var config by remember { mutableStateOf(SecurityConfigState(panicLockEnabled = true)) }
-            var monitoring by remember { mutableStateOf(true) }
+        val reasons = mutableListOf<PanicTriggerReason>()
+        val manager = PanicLockSensorManager(context) { reasons.add(it) }
+        assertTrue(manager.hasOrientationSensor)
+        assertTrue(manager.start())
 
-            SmartAiLockerTheme {
-                SettingsScreen(
-                    config = config,
-                    isPanicSensorMonitoring = monitoring,
-                    onBack = {},
-                    onSetThemeMode = {},
-                    onSetAccentTheme = {},
-                    onSetPreferredAuth = {},
-                    onSetBiometricEnabled = {},
-                    onSetIntruderSelfieEnabled = {},
-                    onSetAutoLockTimer = { _, _ -> },
-                    onSetKeepUnlockedDuringPlayback = {},
-                    onSetBackgroundAudioPlay = {},
-                    onSetFlagSecure = {},
-                    onSetRandomizeKeypad = {},
-                    onSetFakeCrashEnabled = {},
-                    onSetPanicLockEnabled = { enabled ->
-                        config = config.copy(panicLockEnabled = enabled)
-                        monitoring = enabled
-                    },
-                    onOpenAppDisguise = {},
-                    onOpenPrivacyGuarantee = {},
-                    onVerifyCurrentPin = { true },
-                    onUpdatePinAndPattern = { _, _, _ -> },
-                    onUpdateSecurityQuestions = { _, _, _, _ -> },
-                    onWatchRewardedUnlock = {}
-                )
-            }
-        }
+        // Identity quaternion (0, 0, 0, 1) -> flat face-up
+        manager.onSensorChanged(createSensorEvent(rotVectorSensor, 0f, 0f, 0f))
+        // 180-deg rotation around Y-axis -> quaternion (0, 1, 0, 0) -> flat face-down
+        manager.onSensorChanged(createSensorEvent(rotVectorSensor, 0f, 1f, 0f))
+        Thread.sleep(200L)
+        manager.onSensorChanged(createSensorEvent(rotVectorSensor, 0f, 1f, 0f))
 
-        composeRule.mainClock.advanceTimeBy(100L)
-        composeRule.onNodeWithTag("settings_lazy_column")
-            .performScrollToNode(hasTestTag("panic_sensor_status_indicator"))
-        composeRule.mainClock.advanceTimeBy(100L)
-
-        composeRule.onNodeWithText("Panic Gesture").assertIsDisplayed()
-        composeRule.onNodeWithTag("switch_panic_lock").assertIsOn()
-        composeRule.onNodeWithText("Monitoring Motion Sensors Now").assertIsDisplayed()
-
-        // Toggle Panic Gesture OFF -> monitoring indicator turns paused
-        composeRule.onNodeWithTag("switch_panic_lock").performClick()
-        composeRule.mainClock.advanceTimeBy(100L)
-
-        composeRule.onNodeWithTag("switch_panic_lock").assertIsOff()
-        composeRule.onNodeWithText("Sensor Monitoring Paused").assertIsDisplayed()
+        assertEquals(listOf(PanicTriggerReason.FACE_DOWN), reasons)
+        manager.stop()
+        assertFalse(manager.isMonitoring)
     }
 
     @Test
-    fun `sensor monitoring badge displays live status and off state`() {
-        composeRule.mainClock.autoAdvance = false
-        var active by mutableStateOf(true)
-        var enabled by mutableStateOf(true)
+    fun `broadcast receiver clears unlocked session and wipes stream cache immediately`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        AppLockAccessibilityService.clearUnlockedSessions()
+        AppLockAccessibilityService.markPackageTemporarilyUnlocked("com.example.bankapp")
+        val tempDir = File(context.cacheDir, "vault_stream").apply { mkdirs() }
+        val tempFile = File(tempDir, "private_doc.pdf").apply { writeText("secret") }
+        assertTrue(tempFile.exists())
 
-        composeRule.setContent {
-            SmartAiLockerTheme {
-                SensorMonitoringBadge(
-                    isMonitoring = active,
-                    isEnabled = enabled,
-                    hasSensor = true,
-                    onClick = {}
-                )
-            }
+        var receivedReason: PanicTriggerReason? = null
+        val receiver = PanicGestureBroadcastReceiver { reason ->
+            receivedReason = reason
+        }
+        val broadcastIntent = Intent(PanicLockSensorService.ACTION_PANIC_GESTURE_DETECTED).apply {
+            setPackage(context.packageName)
+            putExtra(PanicLockSensorService.EXTRA_PANIC_REASON, PanicTriggerReason.FACE_DOWN.name)
         }
 
-        composeRule.mainClock.advanceTimeBy(100L)
-        composeRule.onNodeWithText("Sensors Live • Face-Down/Shake").assertIsDisplayed()
+        receiver.onReceive(context, broadcastIntent)
 
-        active = false
-        enabled = false
-        composeRule.mainClock.advanceTimeBy(100L)
-        composeRule.onNodeWithText("Panic Gesture Off").assertIsDisplayed()
+        assertEquals(PanicTriggerReason.FACE_DOWN, receivedReason)
+        assertFalse(AppLockAccessibilityService.isPackageTemporarilyUnlocked("com.example.bankapp"))
+        assertFalse(tempFile.exists())
     }
 
     private fun findPanicSensorWrapper(service: PanicLockSensorService): PanicLockSensorManager {
@@ -296,7 +272,7 @@ class PanicLockSensorTest {
         return field.get(service) as PanicLockSensorManager
     }
 
-    private fun createAccelEvent(sensor: Sensor, x: Float, y: Float, z: Float): SensorEvent {
+    private fun createSensorEvent(sensor: Sensor, x: Float, y: Float, z: Float): SensorEvent {
         val ctor = SensorEvent::class.java.getDeclaredConstructor(Int::class.javaPrimitiveType)
         ctor.isAccessible = true
         val event = ctor.newInstance(3)

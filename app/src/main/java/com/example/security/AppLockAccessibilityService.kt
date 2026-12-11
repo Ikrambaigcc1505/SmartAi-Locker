@@ -12,39 +12,45 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import java.util.concurrent.ConcurrentHashMap
 
 class AppLockAccessibilityService : AccessibilityService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var lastPromptPackage: String? = null
-    private var lastPromptTimeMs: Long = 0L
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
         if (pkg == packageName || pkg == "com.android.systemui") return
-        if (isPackageTemporarilyUnlocked(pkg)) return
 
         serviceScope.launch {
             val prefs = SecurityPreferences(applicationContext).configFlow.first()
+            if (!prefs.onboardingCompleted || !prefs.hasMasterPin) return@launch
+
             val dao = VaultDatabase.getInstance(applicationContext).vaultDao()
-            val lockedApps = dao.getLockedAppsOnce().filter { it.isLocked }.map { it.packageName }.toSet()
+            val lockedApps = dao.getLockedAppsOnce()
+                .filter { it.isLocked }
+                .map { it.packageName }
+                .toSet()
 
-            val isSettingsLocked = prefs.settingsAppLocked && pkg == "com.android.settings"
-            val shouldLock = isSettingsLocked || lockedApps.contains(pkg)
+            val decision = AppLockEngine.evaluateForegroundTransition(
+                foregroundPackage = pkg,
+                ownPackageName = packageName,
+                lockedPackages = lockedApps,
+                settingsLocked = prefs.settingsAppLocked,
+                autoLockSeconds = prefs.autoLockSeconds
+            )
 
-            if (shouldLock) {
-                val now = System.currentTimeMillis()
-                if (pkg != lastPromptPackage || now - lastPromptTimeMs > 3_500L) {
-                    lastPromptPackage = pkg
-                    lastPromptTimeMs = now
-                    val lockIntent = Intent(applicationContext, MainActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                        putExtra(AppLockMonitorService.EXTRA_LOCKED_TARGET_PACKAGE, pkg)
-                    }
-                    startActivity(lockIntent)
+            if (decision is AppLockEngine.EnforcementDecision.Block) {
+                val lockIntent = Intent(applicationContext, MainActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                    )
+                    putExtra(AppLockMonitorService.EXTRA_LOCKED_TARGET_PACKAGE, decision.targetPackage)
                 }
+                startActivity(lockIntent)
             }
         }
     }
@@ -57,18 +63,16 @@ class AppLockAccessibilityService : AccessibilityService() {
     }
 
     companion object {
-        private val unlockedSessionPackages = ConcurrentHashMap<String, Long>()
-
         fun markPackageTemporarilyUnlocked(packageName: String) {
-            unlockedSessionPackages[packageName] = System.currentTimeMillis()
+            AppLockEngine.markPackageTemporarilyUnlocked(packageName)
         }
 
         fun isPackageTemporarilyUnlocked(packageName: String): Boolean {
-            return unlockedSessionPackages.containsKey(packageName)
+            return AppLockEngine.isPackageTemporarilyUnlocked(packageName)
         }
 
         fun clearUnlockedSessions() {
-            unlockedSessionPackages.clear()
+            AppLockEngine.clearUnlockedSessions()
         }
     }
 }

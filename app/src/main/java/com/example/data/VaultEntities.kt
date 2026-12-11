@@ -1,10 +1,16 @@
 package com.example.data
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import java.util.UUID
 
-@Entity(tableName = "vault_items")
+@Entity(
+    tableName = "vault_items",
+    indices = [
+        Index(value = ["isSoftDeleted", "category", "importedAt"])
+    ]
+)
 data class VaultItemEntity(
     @PrimaryKey val id: String = UUID.randomUUID().toString(),
     val category: String,
@@ -20,7 +26,12 @@ data class VaultItemEntity(
     val importedAt: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "locked_apps")
+@Entity(
+    tableName = "locked_apps",
+    indices = [
+        Index(value = ["isLocked"])
+    ]
+)
 data class LockedAppEntity(
     @PrimaryKey val packageName: String,
     val appName: String,

@@ -595,6 +595,41 @@ fun formatTimestamp(timestampMs: Long): String {
 }
 
 @Composable
+private fun PulsingSensorHalo(
+    color: Color,
+    size: androidx.compose.ui.unit.Dp,
+    maxScale: Float = 1.45f
+) {
+    val pulseTransition = rememberInfiniteTransition(label = "sensorPulseHalo")
+    val pulseScale by pulseTransition.animateFloat(
+        initialValue = 0.85f,
+        targetValue = maxScale,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1_100),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "pulseScale"
+    )
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 0.68f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1_100),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "pulseAlpha"
+    )
+    Box(
+        modifier = Modifier
+            .size(size)
+            .scale(pulseScale)
+            .alpha(pulseAlpha)
+            .clip(CircleShape)
+            .background(color)
+    )
+}
+
+@Composable
 fun SensorMonitoringBadge(
     isMonitoring: Boolean,
     isEnabled: Boolean,
@@ -603,26 +638,6 @@ fun SensorMonitoringBadge(
     modifier: Modifier = Modifier
 ) {
     val vaultColors = LocalVaultColors.current
-    val pulseTransition = rememberInfiniteTransition(label = "sensorPulseBadge")
-    val pulseScale by pulseTransition.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 1.45f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1_100),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "pulseScale"
-    )
-    val pulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.7f,
-        targetValue = 0.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1_100),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "pulseAlpha"
-    )
-
     val tint = when {
         isMonitoring -> vaultColors.verified
         !hasSensor -> vaultColors.warning
@@ -656,14 +671,7 @@ fun SensorMonitoringBadge(
                     modifier = Modifier.size(16.dp)
                 ) {
                     if (isMonitoring) {
-                        Box(
-                            modifier = Modifier
-                                .size(12.dp)
-                                .scale(pulseScale)
-                                .alpha(pulseAlpha)
-                                .clip(CircleShape)
-                                .background(tint)
-                        )
+                        PulsingSensorHalo(color = tint, size = 12.dp, maxScale = 1.45f)
                     }
                     Icon(
                         imageVector = if (isMonitoring || isEnabled) Icons.Default.Sensors else Icons.Default.SensorsOff,
@@ -707,26 +715,6 @@ fun SensorMonitoringStatusBanner(
     modifier: Modifier = Modifier
 ) {
     val vaultColors = LocalVaultColors.current
-    val pulseTransition = rememberInfiniteTransition(label = "sensorStatusBanner")
-    val haloScale by pulseTransition.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 1.55f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1_100),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "haloScale"
-    )
-    val haloAlpha by pulseTransition.animateFloat(
-        initialValue = 0.65f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1_100),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "haloAlpha"
-    )
-
     val tint = when {
         isMonitoring -> vaultColors.verified
         !hasSensor -> vaultColors.warning
@@ -740,9 +728,9 @@ fun SensorMonitoringStatusBanner(
         else -> "Sensor Monitoring Paused"
     }
     val statusSubtitle = when {
-        isMonitoring -> "SensorManager is actively listening for face-down flip or firm shake"
-        !hasSensor -> "This device lacks the required accelerometer/gravity hardware"
-        isEnabled -> "SensorManager listener activates automatically while vault is unlocked"
+        isMonitoring -> "Foreground SensorManager service is listening for face-down flip or firm shake"
+        !hasSensor -> "This device lacks the required accelerometer/orientation hardware"
+        isEnabled -> "Foreground SensorManager service activates automatically while vault is unlocked"
         else -> "Turn on Panic Gesture to enable real-time face-down & shake detection"
     }
 
@@ -761,14 +749,7 @@ fun SensorMonitoringStatusBanner(
                 modifier = Modifier.size(28.dp)
             ) {
                 if (isMonitoring) {
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .scale(haloScale)
-                            .alpha(haloAlpha)
-                            .clip(CircleShape)
-                            .background(tint)
-                    )
+                    PulsingSensorHalo(color = tint, size = 22.dp, maxScale = 1.55f)
                 }
                 Box(
                     contentAlignment = Alignment.Center,

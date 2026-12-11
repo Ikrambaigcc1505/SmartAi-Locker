@@ -85,7 +85,26 @@
             android:exported="true"
             android:launchMode="singleTop"
             android:label="@string/app_name"
-            android:theme="@style/Theme.MyApplication" />
+            android:theme="@style/Theme.MyApplication">
+            <!-- Public Privacy Policy Route (works without login/PIN authentication) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="smartailocker"
+                    android:host="privacy-policy" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="smartailocker.app"
+                    android:pathPrefix="/privacy-policy" />
+            </intent-filter>
+        </activity>
 
         <!-- Default Launcher Identity -->
         <activity-alias
@@ -153,10 +172,15 @@
                 android:value="Local foreground app lock monitoring using UsageStats without network transmission." />
         </service>
 
-        <!-- SensorManager Service for Shake & Face-Down Panic Lock -->
+        <!-- Foreground SensorManager Service for Accelerometer & Orientation Panic Lock -->
         <service
             android:name=".security.PanicLockSensorService"
-            android:exported="false" />
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local accelerometer and orientation sensor monitoring for immediate shake and face-down panic lock and session clearing." />
+        </service>
 
         <!-- Device Admin Receiver for Anti-Uninstall Protection -->
         <receiver

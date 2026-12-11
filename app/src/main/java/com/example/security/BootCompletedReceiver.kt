@@ -7,6 +7,7 @@ import android.util.Log
 import com.example.data.VaultDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class BootCompletedReceiver : BroadcastReceiver() {
@@ -23,10 +24,12 @@ class BootCompletedReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                AppLockAccessibilityService.clearUnlockedSessions()
+                AppLockEngine.clearUnlockedSessions()
                 val dao = VaultDatabase.getInstance(context.applicationContext).vaultDao()
+                val prefs = com.example.data.SecurityPreferences(context.applicationContext)
                 val hasLockedApps = dao.getLockedAppsOnce().any { it.isLocked }
-                if (hasLockedApps && SystemPermissionsHelper.hasUsageStatsPermission(context)) {
+                val settingsLocked = prefs.configFlow.first().settingsAppLocked
+                if ((hasLockedApps || settingsLocked) && SystemPermissionsHelper.hasUsageStatsPermission(context)) {
                     AppLockMonitorService.startIfPermitted(context.applicationContext)
                 }
             } catch (e: Exception) {

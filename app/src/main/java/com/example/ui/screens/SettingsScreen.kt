@@ -410,7 +410,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Offline Privacy Policy & AdMob Consent Readiness
+            // Public Privacy Policy & AdMob Consent Readiness
             item {
                 GlassCard(
                     modifier = Modifier
@@ -424,18 +424,18 @@ fun SettingsScreen(
                     ) {
                         Icon(
                             Icons.Default.Policy,
-                            contentDescription = null,
+                            contentDescription = "Privacy Policy",
                             tint = MaterialTheme.colorScheme.primary
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                "Privacy & Security Guarantee",
+                                "Privacy Policy",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                "100% offline encryption policy, permission disclosures & UMP consent",
+                                "Local vault data, permissions, AdMob UMP consent & public URL",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

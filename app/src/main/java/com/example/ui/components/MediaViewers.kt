@@ -54,6 +54,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -78,7 +79,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.example.data.VaultItemEntity
 import com.example.viewmodel.PreviewPayload
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -231,15 +234,37 @@ fun VaultMediaViewerDialog(
 
 @Composable
 private fun ZoomableImageViewer(bytes: ByteArray) {
-    val bitmap = remember(bytes) {
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    var decodedFailed by remember(bytes) { mutableStateOf(false) }
+    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = bytes) {
+        decodedFailed = false
+        val decoded = withContext(Dispatchers.Default) {
+            runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                var sampleSize = 1
+                val maxDim = 2048
+                while (bounds.outWidth / sampleSize > maxDim || bounds.outHeight / sampleSize > maxDim) {
+                    sampleSize *= 2
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            }.getOrNull()
+        }
+        if (decoded == null) {
+            decodedFailed = true
+        }
+        value = decoded
     }
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
 
-    if (bitmap == null) {
+    if (decodedFailed) {
         Text("Unable to decode image.")
+        return
+    }
+    if (bitmap == null) {
+        CircularProgressIndicator()
         return
     }
 
@@ -263,7 +288,7 @@ private fun ZoomableImageViewer(bytes: ByteArray) {
         contentAlignment = Alignment.Center
     ) {
         Image(
-            bitmap = bitmap.asImageBitmap(),
+            bitmap = bitmap!!.asImageBitmap(),
             contentDescription = "Encrypted vault photo",
             contentScale = ContentScale.Fit,
             modifier = Modifier
@@ -544,21 +569,36 @@ private fun InAppPdfViewer(file: File) {
     var pageIndex by remember { mutableIntStateOf(0) }
     var pageCount by remember { mutableIntStateOf(0) }
     var renderedBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var openFailed by remember(file) { mutableStateOf(false) }
+    var rendererHolder by remember(file) { mutableStateOf<Pair<ParcelFileDescriptor, PdfRenderer>?>(null) }
 
-    val rendererHolder = remember(file) {
-        runCatching {
-            val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-            val renderer = PdfRenderer(pfd)
-            pageCount = renderer.pageCount
-            pfd to renderer
-        }.getOrNull()
+    LaunchedEffect(file) {
+        openFailed = false
+        val opened = withContext(Dispatchers.IO) {
+            runCatching {
+                val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                val renderer = PdfRenderer(pfd)
+                pfd to renderer
+            }.getOrNull()
+        }
+        if (opened == null || opened.second.pageCount <= 0) {
+            runCatching {
+                opened?.second?.close()
+                opened?.first?.close()
+            }
+            openFailed = true
+        } else {
+            rendererHolder = opened
+            pageCount = opened.second.pageCount
+        }
     }
 
     DisposableEffect(rendererHolder) {
+        val current = rendererHolder
         onDispose {
             runCatching {
-                rendererHolder?.second?.close()
-                rendererHolder?.first?.close()
+                current?.second?.close()
+                current?.first?.close()
             }
         }
     }
@@ -567,20 +607,33 @@ private fun InAppPdfViewer(file: File) {
         val renderer = rendererHolder?.second ?: return@LaunchedEffect
         if (pageCount <= 0) return@LaunchedEffect
         val safeIdx = pageIndex.coerceIn(0, pageCount - 1)
-        val page = renderer.openPage(safeIdx)
-        val bmp = Bitmap.createBitmap(
-            (page.width * 2).coerceAtMost(1600),
-            (page.height * 2).coerceAtMost(2400),
-            Bitmap.Config.ARGB_8888
-        )
-        bmp.eraseColor(android.graphics.Color.WHITE)
-        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-        page.close()
+        renderedBitmap = null
+        val bmp = withContext(Dispatchers.IO) {
+            runCatching {
+                val page = renderer.openPage(safeIdx)
+                try {
+                    val bitmap = Bitmap.createBitmap(
+                        (page.width * 2).coerceIn(1, 1600),
+                        (page.height * 2).coerceIn(1, 2400),
+                        Bitmap.Config.ARGB_8888
+                    )
+                    bitmap.eraseColor(android.graphics.Color.WHITE)
+                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    bitmap
+                } finally {
+                    page.close()
+                }
+            }.getOrNull()
+        }
         renderedBitmap = bmp
     }
 
-    if (rendererHolder == null || pageCount == 0) {
+    if (openFailed) {
         Text("Unable to render PDF document.")
+        return
+    }
+    if (rendererHolder == null || pageCount == 0) {
+        CircularProgressIndicator()
         return
     }
 

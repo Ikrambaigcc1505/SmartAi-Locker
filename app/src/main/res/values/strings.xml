@@ -5,6 +5,12 @@
     <string name="accessibility_service_description">Monitors foreground app switches locally on-device to lock protected apps and System Settings.</string>
     <string name="device_admin_description">Prevents unauthorized uninstallation of SmartAi Locker without your Master PIN or Biometric verification.</string>
     <string name="monitor_service_description">Keeps SmartAi Locker protection active locally in the background.</string>
+    <string name="panic_sensor_channel_name">Panic Gesture Protection</string>
+    <string name="panic_sensor_channel_description">Monitors local accelerometer and orientation sensors for shake or face-down instant lock.</string>
+    <string name="panic_sensor_notification_title">Panic Gesture Sensor Active</string>
+    <string name="panic_sensor_notification_text">Monitoring accelerometer &amp; orientation for shake or face-down lock</string>
+    <string name="privacy_policy_title">Privacy Policy</string>
+    <string name="privacy_policy_url">https://smartailocker.app/privacy-policy</string>
     <!-- Live Google AdMob Application ID -->
     <string name="admob_app_id">ca-app-pub-5015993859793728~8464255789</string>
 </resources>

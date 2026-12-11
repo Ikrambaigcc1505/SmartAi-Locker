@@ -29,4 +29,8 @@ sealed interface VaultRoute {
 
     @Serializable
     data object PrivacyGuarantee : VaultRoute
+
+    companion object {
+        const val ROUTE_PRIVACY_POLICY = "/privacy-policy"
+    }
 }

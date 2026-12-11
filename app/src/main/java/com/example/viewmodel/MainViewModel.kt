@@ -1,7 +1,10 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.content.IntentSender
+import android.graphics.Bitmap
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.viewModelScope
@@ -21,25 +24,35 @@ import com.example.data.SystemPermissionStatus
 import com.example.data.ThemeMode
 import com.example.data.VaultCategory
 import com.example.data.VaultDatabase
+import com.example.data.VaultImportOutcome
 import com.example.data.VaultItemEntity
 import com.example.data.VaultRepository
 import com.example.security.AppDisguiseManager
 import com.example.security.AppLockAccessibilityService
+import com.example.security.AppLockEngine
 import com.example.security.AppLockMonitorService
 import com.example.security.CalculatorEngine
 import com.example.security.IntruderCameraHelper
 import com.example.security.PanicLockEventBus
 import com.example.security.PanicLockSensorService
 import com.example.security.SystemPermissionsHelper
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class AppLockPhase {
     SPLASH,
@@ -47,6 +60,22 @@ enum class AppLockPhase {
     LOCKED,
     UNLOCKED
 }
+
+data class VaultTransferProgress(
+    val operationLabel: String,
+    val currentFileName: String,
+    val currentFileIndex: Int,
+    val totalFiles: Int,
+    val fraction: Float? = null,
+    val canCancel: Boolean = true
+)
+
+data class PendingSourceDeleteUi(
+    val entity: VaultItemEntity,
+    val intentSender: IntentSender,
+    val mediaUri: Uri,
+    val candidateId: String? = null
+)
 
 sealed interface PreviewPayload {
     data object None : PreviewPayload
@@ -83,6 +112,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _lockPhase = MutableStateFlow(AppLockPhase.SPLASH)
     val lockPhase: StateFlow<AppLockPhase> = _lockPhase.asStateFlow()
 
+    // Public Privacy Policy route flag — works BEFORE/ABOVE Splash, Onboarding, and LockScreen (no login required)
+    private val _isPublicPrivacyPolicyOpen = MutableStateFlow(false)
+    val isPublicPrivacyPolicyOpen: StateFlow<Boolean> = _isPublicPrivacyPolicyOpen.asStateFlow()
+
     private val _isDecoySession = MutableStateFlow(false)
     val isDecoySession: StateFlow<Boolean> = _isDecoySession.asStateFlow()
 
@@ -97,6 +130,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val _transferProgress = MutableStateFlow<VaultTransferProgress?>(null)
+    val transferProgress: StateFlow<VaultTransferProgress?> = _transferProgress.asStateFlow()
+
+    private val _pendingDeleteConfirmation = MutableStateFlow<PendingSourceDeleteUi?>(null)
+    val pendingDeleteConfirmation: StateFlow<PendingSourceDeleteUi?> = _pendingDeleteConfirmation.asStateFlow()
+
+    private val pendingDeleteQueue = ArrayDeque<PendingSourceDeleteUi>()
+    private var activeTransferJob: Job? = null
+    private val transferCancelledFlag = AtomicBoolean(false)
+
+    private val _externalAppUnlockedEvent = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val externalAppUnlockedEvent: SharedFlow<String> = _externalAppUnlockedEvent.asSharedFlow()
 
     private val _permissionStatus = MutableStateFlow(SystemPermissionsHelper.getStatus(appContext))
     val permissionStatus: StateFlow<SystemPermissionStatus> = _permissionStatus.asStateFlow()
@@ -153,13 +199,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             delay(1_450L)
             val cfg = securityConfig.value
-            _lockPhase.value = if (cfg.onboardingCompleted && cfg.hasMasterPin) {
-                AppLockPhase.LOCKED
-            } else {
-                AppLockPhase.ONBOARDING
+            if (_lockPhase.value == AppLockPhase.SPLASH) {
+                _lockPhase.value = if (cfg.onboardingCompleted && cfg.hasMasterPin) {
+                    AppLockPhase.LOCKED
+                } else {
+                    AppLockPhase.ONBOARDING
+                }
             }
         }
         refreshPermissionsAndApps()
+    }
+
+    fun openPublicPrivacyPolicy() {
+        _isPublicPrivacyPolicyOpen.value = true
+    }
+
+    fun closePublicPrivacyPolicy() {
+        _isPublicPrivacyPolicyOpen.value = false
     }
 
     fun clearStatusToast() {
@@ -174,6 +230,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isMediaPlaying.value = playing
     }
 
+    fun cancelActiveTransfer() {
+        transferCancelledFlag.set(true)
+        activeTransferJob?.cancel()
+        activeTransferJob = null
+        _transferProgress.value = null
+        _isBusy.value = false
+        _statusToast.value = "File transfer cancelled and rolled back cleanly"
+    }
+
     fun onAppBackgrounded() {
         val cfg = securityConfig.value
         if (!cfg.onboardingCompleted || _lockPhase.value != AppLockPhase.UNLOCKED) return
@@ -181,7 +246,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val keepForPlayback = cfg.keepUnlockedDuringPlayback && _isMediaPlaying.value
         if (!keepForPlayback && cfg.autoLockSeconds == 0) {
             closePreview()
-            AppLockAccessibilityService.clearUnlockedSessions()
+            AppLockEngine.clearUnlockedSessions()
             _lockPhase.value = AppLockPhase.LOCKED
             _isDecoySession.value = false
         }
@@ -198,7 +263,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val elapsedSeconds = (System.currentTimeMillis() - lastBackgroundedAtMs) / 1000L
         if (elapsedSeconds >= cfg.autoLockSeconds) {
             closePreview()
-            AppLockAccessibilityService.clearUnlockedSessions()
+            AppLockEngine.clearUnlockedSessions()
             _lockPhase.value = AppLockPhase.LOCKED
             _isDecoySession.value = false
         }
@@ -207,7 +272,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun lockVaultNow() {
         closePreview()
-        AppLockAccessibilityService.clearUnlockedSessions()
+        AppLockEngine.clearUnlockedSessions()
         _isDecoySession.value = false
         _failedAttempts.value = 0
         _authErrorMessage.value = null
@@ -220,7 +285,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun triggerPanicLock(reason: com.example.security.PanicTriggerReason? = null) {
         closePreview()
-        AppLockAccessibilityService.clearUnlockedSessions()
+        AppLockEngine.clearUnlockedSessions()
         _isDecoySession.value = false
         _failedAttempts.value = 0
         _authErrorMessage.value = null
@@ -241,6 +306,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pm.getApplicationLabel(info).toString()
         }.getOrElse { packageName.substringAfterLast('.') }
 
+        _isPublicPrivacyPolicyOpen.value = false
         _lockedTargetPackage.value = packageName
         _lockedTargetAppLabel.value = label
         if (securityConfig.value.onboardingCompleted) {
@@ -249,6 +315,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissLockedTargetAfterCancel() {
+        val pkg = _lockedTargetPackage.value
+        if (pkg != null) {
+            AppLockEngine.resetPromptCooldown()
+        }
         _lockedTargetPackage.value = null
         _lockedTargetAppLabel.value = null
     }
@@ -274,7 +344,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             prefs.completeOnboarding(enableBiometric)
             _isDecoySession.value = false
             _lockPhase.value = AppLockPhase.UNLOCKED
-            _statusToast.value = "SmartAI Vault initialized with AES-256 local encryption"
+            _statusToast.value = "SmartAi Vault initialized with AES-256 local encryption"
             refreshPermissionsAndApps()
         }
     }
@@ -321,14 +391,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun completeUnlock(decoy: Boolean) {
-        _isDecoySession.value = decoy
+        val interceptedPackage = _lockedTargetPackage.value
         _failedAttempts.value = 0
         _authErrorMessage.value = null
-        _lockedTargetPackage.value?.let { pkg ->
-            AppLockAccessibilityService.markPackageTemporarilyUnlocked(pkg)
-        }
         _lockedTargetPackage.value = null
         _lockedTargetAppLabel.value = null
+
+        if (interceptedPackage != null && !decoy) {
+            AppLockEngine.markPackageTemporarilyUnlocked(interceptedPackage)
+            // Keep SmartAi Locker itself locked while handing control directly back to the unlocked app
+            _lockPhase.value = AppLockPhase.LOCKED
+            _externalAppUnlockedEvent.tryEmit(interceptedPackage)
+            return
+        }
+
+        _isDecoySession.value = decoy
         _lockPhase.value = AppLockPhase.UNLOCKED
         if (!decoy) {
             refreshPermissionsAndApps()
@@ -443,22 +520,127 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    suspend fun loadVaultThumbnail(item: VaultItemEntity): Bitmap? {
+        return repository.loadThumbnailBitmap(item)
+    }
+
     fun importFilesToVault(uris: List<Uri>, targetCategory: VaultCategory) {
         if (uris.isEmpty()) return
-        viewModelScope.launch {
+        activeTransferJob?.cancel()
+        transferCancelledFlag.set(false)
+
+        activeTransferJob = viewModelScope.launch {
             _isBusy.value = true
-            var successCount = 0
-            for (uri in uris) {
-                val res = repository.importFromUri(uri, targetCategory)
-                if (res.isSuccess) successCount++
+            var hiddenDirectlyCount = 0
+            var pendingConfirmCount = 0
+            var lastError: String? = null
+
+            try {
+                uris.forEachIndexed { idx, uri ->
+                    if (transferCancelledFlag.get()) throw CancellationException()
+                    val name = queryDisplayName(uri)
+                    _transferProgress.value = VaultTransferProgress(
+                        operationLabel = "Encrypting & Hiding",
+                        currentFileName = name,
+                        currentFileIndex = idx + 1,
+                        totalFiles = uris.size,
+                        fraction = 0f,
+                        canCancel = true
+                    )
+
+                    val outcome = repository.importAndHideFromUri(
+                        uri = uri,
+                        targetCategory = targetCategory,
+                        onProgress = { processed, total ->
+                            val frac = if (total > 0L) (processed.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+                            _transferProgress.value = VaultTransferProgress(
+                                operationLabel = "Encrypting & Hiding",
+                                currentFileName = name,
+                                currentFileIndex = idx + 1,
+                                totalFiles = uris.size,
+                                fraction = frac,
+                                canCancel = true
+                            )
+                        },
+                        isCancelled = { transferCancelledFlag.get() }
+                    )
+
+                    when (outcome) {
+                        is VaultImportOutcome.Hidden -> hiddenDirectlyCount++
+                        is VaultImportOutcome.PendingDeleteConfirmation -> {
+                            pendingConfirmCount++
+                            enqueuePendingDelete(
+                                PendingSourceDeleteUi(
+                                    entity = outcome.entity,
+                                    intentSender = outcome.intentSender,
+                                    mediaUri = outcome.mediaUri
+                                )
+                            )
+                        }
+                        is VaultImportOutcome.Failed -> {
+                            lastError = outcome.reason
+                        }
+                    }
+                }
+            } catch (_: CancellationException) {
+                // Handled by cancelActiveTransfer()
+            } finally {
+                _transferProgress.value = null
+                _isBusy.value = false
             }
-            _isBusy.value = false
-            _statusToast.value = if (successCount > 0) {
-                "Encrypted & hidden $successCount file(s) in ${targetCategory.title}"
-            } else {
-                "Could not import selected file(s)."
+
+            if (!transferCancelledFlag.get()) {
+                _statusToast.value = when {
+                    pendingConfirmCount > 0 ->
+                        "Confirm Android's system dialog to finish removing $pendingConfirmCount original file(s) from Gallery."
+                    hiddenDirectlyCount > 0 && lastError == null ->
+                        "Encrypted & hidden $hiddenDirectlyCount file(s) — removed from public storage"
+                    hiddenDirectlyCount > 0 && lastError != null ->
+                        "Hidden $hiddenDirectlyCount file(s). Some failed: $lastError"
+                    else ->
+                        lastError ?: "Could not hide selected file(s)."
+                }
             }
         }
+    }
+
+    private fun enqueuePendingDelete(item: PendingSourceDeleteUi) {
+        if (_pendingDeleteConfirmation.value == null) {
+            _pendingDeleteConfirmation.value = item
+        } else {
+            pendingDeleteQueue.addLast(item)
+        }
+    }
+
+    fun onSystemDeleteConfirmationResult(approved: Boolean) {
+        val current = _pendingDeleteConfirmation.value ?: return
+        _pendingDeleteConfirmation.value = null
+        viewModelScope.launch {
+            if (approved) {
+                repository.finalizePendingImport(current.entity, current.mediaUri)
+                current.candidateId?.let { candId ->
+                    _aiCandidates.value = _aiCandidates.value.map {
+                        if (it.id == candId) it.copy(isAlreadyVaulted = true, existingVaultItemId = current.entity.id)
+                        else it
+                    }
+                }
+                _statusToast.value = "Hidden ${current.entity.originalName} & removed original from Gallery"
+            } else {
+                repository.rollbackPendingImport(current.entity)
+                _statusToast.value = "Gallery deletion cancelled — hide rolled back so ${current.entity.originalName} wasn't duplicated"
+            }
+            if (pendingDeleteQueue.isNotEmpty()) {
+                _pendingDeleteConfirmation.value = pendingDeleteQueue.removeFirst()
+            }
+        }
+    }
+
+    private suspend fun queryDisplayName(uri: Uri): String = withContext(Dispatchers.IO) {
+        runCatching {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment ?: "Selected file"
     }
 
     fun openVaultItem(item: VaultItemEntity) {
@@ -501,15 +683,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             lower.endsWith(".zip") -> {
                                 val bytes = repository.readDecryptedBytes(item)
-                                val entries = mutableListOf<String>()
-                                runCatching {
-                                    java.util.zip.ZipInputStream(bytes.inputStream()).use { zis ->
-                                        var entry = zis.nextEntry
-                                        while (entry != null && entries.size < 40) {
-                                            entries += entry.name
-                                            entry = zis.nextEntry
+                                val entries = withContext(Dispatchers.IO) {
+                                    val list = mutableListOf<String>()
+                                    runCatching {
+                                        java.util.zip.ZipInputStream(bytes.inputStream()).use { zis ->
+                                            var entry = zis.nextEntry
+                                            while (entry != null && list.size < 40) {
+                                                list += entry.name
+                                                entry = zis.nextEntry
+                                            }
                                         }
                                     }
+                                    list
                                 }
                                 _previewPayload.value = PreviewPayload.ArchiveOrBinary(
                                     item = item,
@@ -539,18 +724,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun closePreview() {
         _isMediaPlaying.value = false
         _previewPayload.value = PreviewPayload.None
-        repository.clearTempStreamCache()
+        // Offload secure temp cache wipe to Dispatchers.IO so closing videos/PDFs never freezes the UI
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.clearTempStreamCache()
+        }
     }
 
     fun unhideItem(item: VaultItemEntity) {
-        viewModelScope.launch {
+        activeTransferJob?.cancel()
+        transferCancelledFlag.set(false)
+        activeTransferJob = viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.unhideAndRestoreToDevice(item)
+            _transferProgress.value = VaultTransferProgress(
+                operationLabel = "Decrypting & Restoring",
+                currentFileName = item.originalName,
+                currentFileIndex = 1,
+                totalFiles = 1,
+                fraction = 0f,
+                canCancel = true
+            )
+            val res = repository.unhideAndRestoreToDevice(
+                item = item,
+                onProgress = { processed, total ->
+                    val frac = if (total > 0L) (processed.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+                    _transferProgress.value = VaultTransferProgress(
+                        operationLabel = "Decrypting & Restoring",
+                        currentFileName = item.originalName,
+                        currentFileIndex = 1,
+                        totalFiles = 1,
+                        fraction = frac,
+                        canCancel = true
+                    )
+                },
+                isCancelled = { transferCancelledFlag.get() }
+            )
+            _transferProgress.value = null
             _isBusy.value = false
-            res.onSuccess { folder ->
-                _statusToast.value = "Restored ${item.originalName} to $folder"
-            }.onFailure { err ->
-                _statusToast.value = err.localizedMessage ?: "Restore failed"
+            if (!transferCancelledFlag.get()) {
+                res.onSuccess { folder ->
+                    _statusToast.value = "Restored ${item.originalName} to $folder"
+                }.onFailure { err ->
+                    _statusToast.value = err.localizedMessage ?: "Restore failed"
+                }
             }
         }
     }
@@ -577,7 +792,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshPermissionStatus() {
-        _permissionStatus.value = SystemPermissionsHelper.getStatus(appContext)
+        val status = SystemPermissionsHelper.getStatus(appContext)
+        _permissionStatus.value = status
+        // Auto-arm background monitor whenever permissions were just granted & at least one lock is active
+        val anyLocked = securityConfig.value.settingsAppLocked ||
+            lockedApps.value.any { it.isLocked } ||
+            _installedApps.value.any { it.isLocked }
+        if (anyLocked && status.usageAccessGranted) {
+            AppLockMonitorService.startIfPermitted(appContext)
+        }
     }
 
     fun refreshPermissionsAndApps() {
@@ -585,18 +808,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val lockedSet = lockedApps.value.filter { it.isLocked }.map { it.packageName }.toSet()
             _installedApps.value = appsRepository.loadInstalledApps(lockedSet)
+            if ((_installedApps.value.any { it.isLocked } || securityConfig.value.settingsAppLocked) &&
+                SystemPermissionsHelper.hasUsageStatsPermission(appContext)
+            ) {
+                AppLockMonitorService.startIfPermitted(appContext)
+            }
         }
     }
 
     fun toggleAppLock(app: InstalledAppInfo, locked: Boolean) {
         viewModelScope.launch {
             repository.toggleLockedApp(app.packageName, app.appName, locked)
+            if (locked) {
+                AppLockEngine.revokePackageUnlock(app.packageName)
+            }
             val updated = _installedApps.value.map {
                 if (it.packageName == app.packageName) it.copy(isLocked = locked) else it
             }
             _installedApps.value = updated
-            if (updated.any { it.isLocked } && SystemPermissionsHelper.hasUsageStatsPermission(appContext)) {
-                AppLockMonitorService.startIfPermitted(appContext)
+
+            val status = SystemPermissionsHelper.getStatus(appContext)
+            _permissionStatus.value = status
+            if (locked) {
+                if (status.usageAccessGranted) {
+                    AppLockMonitorService.startIfPermitted(appContext)
+                }
+                if (!status.usageAccessGranted && !status.accessibilityEnabled) {
+                    _statusToast.value = "${app.appName} marked locked — enable Usage Access or Accessibility Guard to enforce"
+                } else if (!status.overlayGranted) {
+                    _statusToast.value = "${app.appName} locked — enable Display Over Other Apps for reliable lock prompts"
+                }
             }
         }
     }
@@ -618,6 +859,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 settingsApp = settingsApp,
                 notificationPanel = notificationPanel
             )
+            if (settingsApp == true) {
+                AppLockEngine.revokePackageUnlock("com.android.settings")
+                if (SystemPermissionsHelper.hasUsageStatsPermission(appContext)) {
+                    AppLockMonitorService.startIfPermitted(appContext)
+                }
+            }
         }
     }
 
@@ -625,8 +872,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
             _isBusy.value = true
-            val scanned = uris.map { uri -> SmartAiClassifier.inspectUriForSuggestion(appContext, uri) }
-                .sortedByDescending { it.confidence }
+            val scanned = withContext(Dispatchers.IO) {
+                uris.map { uri -> SmartAiClassifier.inspectUriForSuggestion(appContext, uri) }
+                    .sortedByDescending { it.confidence }
+            }
             _aiCandidates.value = scanned
             _isBusy.value = false
             _statusToast.value = "On-device SmartAI scanned ${scanned.size} file(s)"
@@ -637,16 +886,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val uriString = candidate.sourceUriString ?: return
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.importFromUri(Uri.parse(uriString), candidate.recommendedCategory)
+            val outcome = repository.importAndHideFromUri(Uri.parse(uriString), candidate.recommendedCategory)
             _isBusy.value = false
-            res.onSuccess { entity ->
-                _aiCandidates.value = _aiCandidates.value.map {
-                    if (it.id == candidate.id) it.copy(isAlreadyVaulted = true, existingVaultItemId = entity.id)
-                    else it
+            when (outcome) {
+                is VaultImportOutcome.Hidden -> {
+                    _aiCandidates.value = _aiCandidates.value.map {
+                        if (it.id == candidate.id) it.copy(isAlreadyVaulted = true, existingVaultItemId = outcome.entity.id)
+                        else it
+                    }
+                    _statusToast.value = "Auto-hidden ${candidate.displayName} (${candidate.aiTag})"
                 }
-                _statusToast.value = "Auto-hidden ${candidate.displayName} (${candidate.aiTag})"
-            }.onFailure {
-                _statusToast.value = "Failed to auto-hide ${candidate.displayName}"
+                is VaultImportOutcome.PendingDeleteConfirmation -> {
+                    enqueuePendingDelete(
+                        PendingSourceDeleteUi(
+                            entity = outcome.entity,
+                            intentSender = outcome.intentSender,
+                            mediaUri = outcome.mediaUri,
+                            candidateId = candidate.id
+                        )
+                    )
+                    _statusToast.value = "Confirm system dialog to finish hiding ${candidate.displayName}"
+                }
+                is VaultImportOutcome.Failed -> {
+                    _statusToast.value = outcome.reason
+                }
             }
         }
     }
@@ -656,27 +919,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (pending.isEmpty()) return
         viewModelScope.launch {
             _isBusy.value = true
-            var count = 0
+            var hiddenCount = 0
+            var confirmCount = 0
             val updated = _aiCandidates.value.toMutableList()
             for (index in updated.indices) {
                 val cand = updated[index]
                 if (!cand.isAlreadyVaulted && cand.sourceUriString != null) {
-                    val res = repository.importFromUri(
-                        Uri.parse(cand.sourceUriString),
-                        cand.recommendedCategory
-                    )
-                    if (res.isSuccess) {
-                        count++
-                        updated[index] = cand.copy(
-                            isAlreadyVaulted = true,
-                            existingVaultItemId = res.getOrNull()?.id
+                    when (
+                        val outcome = repository.importAndHideFromUri(
+                            Uri.parse(cand.sourceUriString),
+                            cand.recommendedCategory
                         )
+                    ) {
+                        is VaultImportOutcome.Hidden -> {
+                            hiddenCount++
+                            updated[index] = cand.copy(
+                                isAlreadyVaulted = true,
+                                existingVaultItemId = outcome.entity.id
+                            )
+                        }
+                        is VaultImportOutcome.PendingDeleteConfirmation -> {
+                            confirmCount++
+                            enqueuePendingDelete(
+                                PendingSourceDeleteUi(
+                                    entity = outcome.entity,
+                                    intentSender = outcome.intentSender,
+                                    mediaUri = outcome.mediaUri,
+                                    candidateId = cand.id
+                                )
+                            )
+                        }
+                        is VaultImportOutcome.Failed -> Unit
                     }
                 }
             }
             _aiCandidates.value = updated
             _isBusy.value = false
-            _statusToast.value = "SmartAI encrypted & hid $count sensitive file(s)"
+            _statusToast.value = when {
+                confirmCount > 0 -> "Confirm system dialog to remove $confirmCount hidden file(s) from Gallery"
+                hiddenCount > 0 -> "SmartAI encrypted & hid $hiddenCount sensitive file(s)"
+                else -> "Could not hide suggested files from read-only source"
+            }
         }
     }
 
