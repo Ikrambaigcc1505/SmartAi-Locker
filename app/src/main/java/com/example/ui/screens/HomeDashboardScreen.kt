@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Policy
@@ -69,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ads.AdManager
 import com.example.ads.NativeAdSlot
+import com.example.config.WebsiteConfig
 import com.example.data.IntruderLogEntity
 import com.example.data.LockedAppEntity
 import com.example.data.SecurityConfigState
@@ -559,6 +562,34 @@ fun HomeDashboardScreen(
                                 )
                             }
                         }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AssistChip(
+                            onClick = { WebsiteConfig.openExternalUrl(context, WebsiteConfig.PRIVACY_POLICY_URL) },
+                            label = { Text("Web Policy", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            leadingIcon = {
+                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("dashboard_web_privacy_chip")
+                        )
+                        AssistChip(
+                            onClick = { WebsiteConfig.openExternalUrl(context, WebsiteConfig.TERMS_URL) },
+                            label = { Text("Terms", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Gavel, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("dashboard_web_terms_chip")
+                        )
                     }
                 }
             }

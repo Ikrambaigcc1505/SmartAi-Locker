@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
+import com.example.config.WebsiteConfig
 import com.example.ui.navigation.VaultRoute
 import com.example.ui.screens.PrivacyPolicyConfig
 import com.example.viewmodel.AppLockPhase
@@ -21,38 +22,63 @@ import org.robolectric.annotation.Config
 class PrivacyPolicyRoutingTest {
 
     @Test
-    fun privacyPolicyRoutesAndIntentMatchingAreAccurate() {
-        assertEquals("https://smartailocker.app/privacy-policy", PrivacyPolicyConfig.PUBLIC_PRIVACY_POLICY_URL)
+    fun websiteConfigAndPrivacyRoutesMatchHostedSite() {
+        assertEquals("https://smartailocker.app", WebsiteConfig.WEBSITE_URL)
+        assertEquals("https://smartailocker.app/features.html", WebsiteConfig.FEATURES_URL)
+        assertEquals("https://smartailocker.app/about.html", WebsiteConfig.ABOUT_URL)
+        assertEquals("https://smartailocker.app/privacy-policy.html", WebsiteConfig.PRIVACY_POLICY_URL)
+        assertEquals("https://smartailocker.app/privacy-policy", WebsiteConfig.PRIVACY_POLICY_CLEAN_URL)
+        assertEquals("https://smartailocker.app/terms.html", WebsiteConfig.TERMS_URL)
+        assertEquals("https://smartailocker.app/terms", WebsiteConfig.TERMS_CLEAN_URL)
+        assertEquals("https://smartailocker.app/contact.html", WebsiteConfig.CONTACT_URL)
+
+        assertEquals(WebsiteConfig.PRIVACY_POLICY_URL, PrivacyPolicyConfig.PUBLIC_PRIVACY_POLICY_URL)
         assertEquals("smartailocker://privacy-policy", PrivacyPolicyConfig.DEEP_LINK_PRIVACY_POLICY_URI)
         assertEquals("/privacy-policy", VaultRoute.ROUTE_PRIVACY_POLICY)
 
-        val deepLinkIntent = Intent(Intent.ACTION_VIEW, Uri.parse(PrivacyPolicyConfig.DEEP_LINK_PRIVACY_POLICY_URI))
-        val webUrlIntent = Intent(Intent.ACTION_VIEW, Uri.parse(PrivacyPolicyConfig.PUBLIC_PRIVACY_POLICY_URL))
+        val deepLinkPrivacy = Intent(Intent.ACTION_VIEW, Uri.parse(WebsiteConfig.DEEP_LINK_PRIVACY_POLICY_URI))
+        val webHtmlPrivacy = Intent(Intent.ACTION_VIEW, Uri.parse(WebsiteConfig.PRIVACY_POLICY_URL))
+        val webCleanPrivacy = Intent(Intent.ACTION_VIEW, Uri.parse(WebsiteConfig.PRIVACY_POLICY_CLEAN_URL))
+        val deepLinkTerms = Intent(Intent.ACTION_VIEW, Uri.parse(WebsiteConfig.DEEP_LINK_TERMS_URI))
+        val webHtmlTerms = Intent(Intent.ACTION_VIEW, Uri.parse(WebsiteConfig.TERMS_URL))
+        val webCleanTerms = Intent(Intent.ACTION_VIEW, Uri.parse(WebsiteConfig.TERMS_CLEAN_URL))
         val unrelatedIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com/other"))
 
-        assertTrue(PrivacyPolicyConfig.isPrivacyPolicyIntent(deepLinkIntent))
-        assertTrue(PrivacyPolicyConfig.isPrivacyPolicyIntent(webUrlIntent))
+        assertTrue(PrivacyPolicyConfig.isPrivacyPolicyIntent(deepLinkPrivacy))
+        assertTrue(PrivacyPolicyConfig.isPrivacyPolicyIntent(webHtmlPrivacy))
+        assertTrue(PrivacyPolicyConfig.isPrivacyPolicyIntent(webCleanPrivacy))
         assertFalse(PrivacyPolicyConfig.isPrivacyPolicyIntent(unrelatedIntent))
+        assertFalse(PrivacyPolicyConfig.isPrivacyPolicyIntent(deepLinkTerms))
+
+        assertTrue(WebsiteConfig.isTermsIntent(deepLinkTerms))
+        assertTrue(WebsiteConfig.isTermsIntent(webHtmlTerms))
+        assertTrue(WebsiteConfig.isTermsIntent(webCleanTerms))
+        assertFalse(WebsiteConfig.isTermsIntent(unrelatedIntent))
+        assertFalse(WebsiteConfig.isTermsIntent(deepLinkPrivacy))
     }
 
     @Test
-    fun manifestResolvesPublicPrivacyPolicyIntentsToMainActivity() {
+    fun manifestResolvesPublicPrivacyAndTermsIntentsToMainActivity() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val pm = app.packageManager
 
-        val deepLinkIntent = Intent(Intent.ACTION_VIEW, Uri.parse(PrivacyPolicyConfig.DEEP_LINK_PRIVACY_POLICY_URI))
-        val deepLinkMatches = pm.queryIntentActivities(deepLinkIntent, 0)
-        assertTrue(
-            "Expected smartailocker://privacy-policy to resolve to MainActivity",
-            deepLinkMatches.any { it.activityInfo.name.endsWith("MainActivity") }
+        val testUris = listOf(
+            WebsiteConfig.DEEP_LINK_PRIVACY_POLICY_URI,
+            WebsiteConfig.PRIVACY_POLICY_URL,
+            WebsiteConfig.PRIVACY_POLICY_CLEAN_URL,
+            WebsiteConfig.DEEP_LINK_TERMS_URI,
+            WebsiteConfig.TERMS_URL,
+            WebsiteConfig.TERMS_CLEAN_URL
         )
 
-        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(PrivacyPolicyConfig.PUBLIC_PRIVACY_POLICY_URL))
-        val webMatches = pm.queryIntentActivities(webIntent, 0)
-        assertTrue(
-            "Expected https://smartailocker.app/privacy-policy to resolve to MainActivity",
-            webMatches.any { it.activityInfo.name.endsWith("MainActivity") }
-        )
+        testUris.forEach { uri ->
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri))
+            val matches = pm.queryIntentActivities(intent, 0)
+            assertTrue(
+                "Expected $uri to resolve to MainActivity",
+                matches.any { it.activityInfo.name.endsWith("MainActivity") }
+            )
+        }
     }
 
     @Test

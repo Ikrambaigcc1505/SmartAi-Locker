@@ -55,34 +55,21 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ads.AdManager
+import com.example.config.WebsiteConfig
 import com.example.ui.components.GlassCard
 import com.example.ui.theme.LocalVaultColors
 
 object PrivacyPolicyConfig {
-    const val PUBLIC_PRIVACY_POLICY_URL = "https://smartailocker.app/privacy-policy"
-    const val DEEP_LINK_PRIVACY_POLICY_URI = "smartailocker://privacy-policy"
+    const val PUBLIC_PRIVACY_POLICY_URL = WebsiteConfig.PRIVACY_POLICY_URL
+    const val PUBLIC_PRIVACY_POLICY_CLEAN_URL = WebsiteConfig.PRIVACY_POLICY_CLEAN_URL
+    const val PUBLIC_TERMS_URL = WebsiteConfig.TERMS_URL
+    const val DEEP_LINK_PRIVACY_POLICY_URI = WebsiteConfig.DEEP_LINK_PRIVACY_POLICY_URI
     const val IN_APP_PRIVACY_ROUTE = "/privacy-policy"
     const val PRIVACY_ASSET_FILE = "privacy-policy.html"
-    const val EFFECTIVE_DATE = "December 11, 2026"
-    const val CONTACT_EMAIL = "privacy@smartailocker.app"
+    const val EFFECTIVE_DATE = WebsiteConfig.EFFECTIVE_DATE
+    const val CONTACT_EMAIL = WebsiteConfig.PRIVACY_EMAIL
 
-    fun isPrivacyPolicyIntent(intent: Intent?): Boolean {
-        if (intent == null) return false
-        val data = intent.data ?: return false
-        val scheme = data.scheme?.lowercase().orEmpty()
-        val host = data.host?.lowercase().orEmpty()
-        val path = data.path?.lowercase().orEmpty()
-        if (scheme == "smartailocker" && (host == "privacy-policy" || path.contains("privacy-policy"))) {
-            return true
-        }
-        if ((scheme == "https" || scheme == "http") &&
-            host == "smartailocker.app" &&
-            path.startsWith("/privacy-policy")
-        ) {
-            return true
-        }
-        return false
-    }
+    fun isPrivacyPolicyIntent(intent: Intent?): Boolean = WebsiteConfig.isPrivacyPolicyIntent(intent)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -135,7 +122,7 @@ fun PrivacyGuaranteeScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                "Effective ${PrivacyPolicyConfig.EFFECTIVE_DATE} • Publicly Accessible (No Login Required)",
+                                "Effective ${WebsiteConfig.EFFECTIVE_DATE} • Publicly Accessible (No Login Required)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = vaultColors.verified
                             )
@@ -149,14 +136,20 @@ fun PrivacyGuaranteeScreen(
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Text(
-                                text = "Public URL: ${PrivacyPolicyConfig.PUBLIC_PRIVACY_POLICY_URL}",
+                                text = "Hosted Policy: ${WebsiteConfig.PRIVACY_POLICY_URL}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.testTag("privacy_public_url_text")
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "App Deep Link: ${PrivacyPolicyConfig.DEEP_LINK_PRIVACY_POLICY_URI}",
+                                text = "Terms URL: ${WebsiteConfig.TERMS_URL}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "App Deep Link: ${WebsiteConfig.DEEP_LINK_PRIVACY_POLICY_URI}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -173,7 +166,7 @@ fun PrivacyGuaranteeScreen(
                                 cm?.setPrimaryClip(
                                     ClipData.newPlainText(
                                         "SmartAi Locker Privacy Policy URL",
-                                        PrivacyPolicyConfig.PUBLIC_PRIVACY_POLICY_URL
+                                        WebsiteConfig.PRIVACY_POLICY_URL
                                     )
                                 )
                                 Toast.makeText(context, "Privacy Policy URL copied", Toast.LENGTH_SHORT).show()
@@ -187,23 +180,40 @@ fun PrivacyGuaranteeScreen(
                             Text("Copy URL")
                         }
                         OutlinedButton(
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(
-                                            Intent.ACTION_VIEW,
-                                            Uri.parse(PrivacyPolicyConfig.PUBLIC_PRIVACY_POLICY_URL)
-                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    )
-                                }
-                            },
+                            onClick = { WebsiteConfig.openExternalUrl(context, WebsiteConfig.PRIVACY_POLICY_URL) },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("privacy_open_web_button")
                         ) {
                             Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Web Link")
+                            Text("Web Policy")
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { WebsiteConfig.openExternalUrl(context, WebsiteConfig.TERMS_URL) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("privacy_open_terms_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Terms of Service")
+                        }
+                        OutlinedButton(
+                            onClick = { WebsiteConfig.openExternalUrl(context, WebsiteConfig.WEBSITE_URL) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("privacy_open_website_button")
+                        ) {
+                            Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Website")
                         }
                     }
                 }

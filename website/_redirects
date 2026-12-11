@@ -1,0 +1,8 @@
+# Netlify & Cloudflare Pages clean-URL rewrites (zero login required)
+/privacy-policy    /privacy-policy.html    200
+/privacy-policy/   /privacy-policy.html    200
+/terms             /terms.html             200
+/terms/            /terms.html             200
+/features          /features.html          200
+/about             /about.html             200
+/contact           /contact.html           200

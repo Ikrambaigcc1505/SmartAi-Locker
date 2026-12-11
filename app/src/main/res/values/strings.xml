@@ -10,7 +10,9 @@
     <string name="panic_sensor_notification_title">Panic Gesture Sensor Active</string>
     <string name="panic_sensor_notification_text">Monitoring accelerometer &amp; orientation for shake or face-down lock</string>
     <string name="privacy_policy_title">Privacy Policy</string>
-    <string name="privacy_policy_url">https://smartailocker.app/privacy-policy</string>
+    <string name="website_url">https://smartailocker.app</string>
+    <string name="privacy_policy_url">https://smartailocker.app/privacy-policy.html</string>
+    <string name="terms_url">https://smartailocker.app/terms.html</string>
     <!-- Live Google AdMob Application ID -->
     <string name="admob_app_id">ca-app-pub-5015993859793728~8464255789</string>
 </resources>

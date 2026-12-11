@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.Shield
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.config.WebsiteConfig
 import com.example.data.AuthMethod
 import com.example.data.DisguiseMode
 import com.example.data.SecurityConfigState
@@ -270,17 +272,34 @@ fun LockScreen(
             ) {
                 Text("Forgot PIN / Pattern? Offline Recovery")
             }
-            TextButton(
-                onClick = onOpenPrivacyPolicy,
-                modifier = Modifier.testTag("lock_privacy_policy_button")
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Default.Policy,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Privacy Policy")
+                TextButton(
+                    onClick = onOpenPrivacyPolicy,
+                    modifier = Modifier.testTag("lock_privacy_policy_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Policy,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Privacy Policy")
+                }
+                TextButton(
+                    onClick = { WebsiteConfig.openExternalUrl(context, WebsiteConfig.TERMS_URL) },
+                    modifier = Modifier.testTag("lock_terms_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Description,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Terms")
+                }
             }
         }
     }

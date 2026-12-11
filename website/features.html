@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Features — SmartAi Locker</title>
+  <meta name="description" content="Explore SmartAi Locker features: anti-bypass App Lock, AES-256-GCM Photo & Video Vault, Secure Document Locker, background media processing, Intruder Selfie, and Sensor Panic Lock.">
+  <meta property="og:title" content="Features — SmartAi Locker">
+  <meta property="og:description" content="Complete breakdown of SmartAi Locker's offline encryption engine, App Lock enforcement, Gallery hiding, and sensor-based privacy controls.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://smartailocker.app/features.html">
+  <meta name="theme-color" content="#0B1020">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="canonical" href="https://smartailocker.app/features.html">
+  <link rel="stylesheet" href="assets/css/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="index.html">
+        <img src="assets/img/logo.svg" alt="SmartAi Locker shield emblem">
+        <span>
+          SmartAi Locker
+          <span class="brand-sub">Offline Android Vault</span>
+        </span>
+      </a>
+
+      <nav class="nav-desktop" aria-label="Primary Navigation">
+        <a class="nav-link" href="index.html">Home</a>
+        <a class="nav-link active" aria-current="page" href="features.html">Features</a>
+        <a class="nav-link" href="about.html">About Us</a>
+        <a class="nav-link" href="privacy-policy.html">Privacy Policy</a>
+        <a class="nav-link" href="terms.html">Terms</a>
+        <a class="nav-link" href="contact.html">Contact &amp; FAQ</a>
+      </nav>
+
+      <div class="header-actions">
+        <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch color theme">☀️</button>
+        <a class="btn btn-primary btn-sm" href="contact.html#install-guide">Setup Guide</a>
+        <button class="icon-btn menu-toggle" type="button" data-menu-toggle aria-label="Open menu" aria-expanded="false">☰</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="mobile-drawer" data-mobile-drawer>
+    <nav aria-label="Mobile Navigation">
+      <a class="nav-link" href="index.html">Home</a>
+      <a class="nav-link active" aria-current="page" href="features.html">Features</a>
+      <a class="nav-link" href="about.html">About Us</a>
+      <a class="nav-link" href="privacy-policy.html">Privacy Policy</a>
+      <a class="nav-link" href="terms.html">Terms &amp; Conditions</a>
+      <a class="nav-link" href="contact.html">Contact &amp; FAQ</a>
+    </nav>
+  </div>
+
+  <main id="main-content">
+    <section class="page-hero">
+      <div class="container">
+        <span class="pill-badge">Full Capability Suite</span>
+        <h1>Every Security Layer Built for Real-World Android Privacy</h1>
+        <p>From zero-copy-leak Gallery hiding to anti-bypass App Locking and hardware sensor triggers, SmartAi Locker delivers complete local protection without sacrificing speed.</p>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div class="grid-2">
+          <article class="card highlight">
+            <div class="card-icon" aria-hidden="true">🔐</div>
+            <h3>1. App Lock with PIN, Pattern &amp; Biometrics</h3>
+            <p>Lock any installed Android app—messaging, banking, social media, Gallery, or system Settings—with instant authentication challenges.</p>
+            <ul>
+              <li><strong>Dual-Engine Monitoring:</strong> Foreground Usage Access monitor paired with optional Accessibility Guard for instant window interception.</li>
+              <li><strong>Anti-Bypass Enforcement:</strong> Blocks Back-button escape, re-challenges locked apps on screen-off or quick Recents switching, and auto-restarts after reboot.</li>
+              <li><strong>Guided Permission Health Check:</strong> Real-time status banner guides you to grant Usage Access and Display Over Other Apps if missing.</li>
+            </ul>
+          </article>
+
+          <article class="card highlight">
+            <div class="card-icon emerald" aria-hidden="true">🖼️</div>
+            <h3>2. Encrypted Photo &amp; Video Vault (True Hiding)</h3>
+            <p>Importing photos or videos does more than copy them—it locks them into encrypted internal storage and removes the originals from your public Gallery.</p>
+            <ul>
+              <li><strong>SVSTREAM3 Envelope Encryption:</strong> Uses a fresh per-file 256-bit AES-GCM Data Encryption Key wrapped by your Android Keystore Master Key.</li>
+              <li><strong>MediaStore Deletion &amp; Gallery Refresh:</strong> Uses official Android 11+ <code>MediaStore.createDeleteRequest</code> and SAF deletion without broad storage permissions.</li>
+              <li><strong>Atomic Rollback &amp; One-Tap Unhide:</strong> If deletion is cancelled or fails, temporary encrypted staging is rolled back cleanly. Unhiding restores originals straight back to Gallery.</li>
+            </ul>
+          </article>
+
+          <article class="card">
+            <div class="card-icon indigo" aria-hidden="true">📄</div>
+            <h3>3. Secure Document, PDF &amp; Audio Locker</h3>
+            <p>Protect bank statements, contracts, IDs, voice memos, and sensitive files inside isolated vault categories with built-in offline viewers.</p>
+            <ul>
+              <li><strong>Built-In Viewers:</strong> Preview zoomed images, stream encrypted video/audio via Media3 ExoPlayer, and inspect multi-page PDFs with off-thread <code>PdfRenderer</code>.</li>
+              <li><strong>Zero Gallery Leakage:</strong> Decrypted playback cache is stored strictly inside app-private cache and scrubbed automatically when leaving the viewer or locking the vault.</li>
+              <li><strong>Duplicate-Safe Naming:</strong> Automatic name collision handling preserves every document safely on both hide and export.</li>
+            </ul>
+          </article>
+
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">⚡</div>
+            <h3>4. High-Speed Background Media Processing</h3>
+            <p>Engineered to handle large 4K videos and multi-file batches smoothly without freezing your screen or triggering ANRs.</p>
+            <ul>
+              <li><strong>512 KB Streaming I/O:</strong> Encrypts and decrypts large files in 512 KB authenticated GCM chunks on background <code>Dispatchers.IO</code> workers.</li>
+              <li><strong>Live Progress &amp; Cancellation:</strong> Displays per-file transfer progress bars with a responsive Cancel button and safe partial cleanup.</li>
+              <li><strong>Encrypted Thumbnail Cache:</strong> Generates 256px thumbnails asynchronously and caches bitmaps in an <code>LruCache</code> alongside indexed Room metadata.</li>
+            </ul>
+          </article>
+
+          <article class="card">
+            <div class="card-icon indigo" aria-hidden="true">📸</div>
+            <h3>5. Intruder Selfie, Panic Gestures &amp; Stealth</h3>
+            <p>Proactive physical and behavioral defenses protect your vault even if someone grabs your unlocked device.</p>
+            <ul>
+              <li><strong>Panic Gesture Sensor Service:</strong> Toggleable <code>SensorManager</code> foreground monitor locks and clears your active session immediately on strong shake or face-down placement, with a live active indicator.</li>
+              <li><strong>Intruder Selfie Capture:</strong> Uses CameraX silently after repeated wrong PIN/pattern entries and encrypts the snapshot inside the vault.</li>
+              <li><strong>Stealth Tools:</strong> Calculator icon/screen disguise, randomized PIN keypad, Fake Crash shield, FLAG_SECURE screenshot blocking, and Decoy Fake PIN vault.</li>
+            </ul>
+          </article>
+
+          <article class="card">
+            <div class="card-icon emerald" aria-hidden="true">💾</div>
+            <h3>6. Local-First Privacy &amp; Encrypted Backups</h3>
+            <p>Stay 100% independent of third-party cloud accounts while keeping full portability across devices.</p>
+            <ul>
+              <li><strong>PBKDF2-SHA256 Credentials:</strong> PINs, patterns, and offline recovery answers are salted and hashed with 120,000 iterations.</li>
+              <li><strong>Password-Protected <code>.smartvault</code> Backups:</strong> Export and restore your entire encrypted vault to local storage or external drives using your own passphrase.</li>
+              <li><strong>30-Day Encrypted Trash:</strong> Soft-deleted vault items stay encrypted in Trash until you restore or permanently wipe them.</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section-tight">
+      <div class="container">
+        <div class="card">
+          <h2 style="margin: 0 0 12px;">Technical Security Architecture</h2>
+          <p style="margin: 0 0 14px; color: var(--text-muted);">Transparent cryptographic and Android platform standards used across SmartAi Locker.</p>
+          <div class="table-wrap">
+            <table class="spec-table">
+              <thead>
+                <tr>
+                  <th>Security Layer</th>
+                  <th>Implementation</th>
+                  <th>Protection Benefit</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Vault File Encryption</strong></td>
+                  <td><code>SVSTREAM3</code> AES-256-GCM (512 KB chunks) + per-file random DEK</td>
+                  <td>Prevents tampering, supports multi-GB videos fast, and isolates every file cryptographically</td>
+                </tr>
+                <tr>
+                  <td><strong>Master Key Protection</strong></td>
+                  <td>Android Keystore Hardware-Backed Key</td>
+                  <td>Master wrapping key never leaves secure system key storage in plaintext</td>
+                </tr>
+                <tr>
+                  <td><strong>PIN / Pattern / Recovery</strong></td>
+                  <td>PBKDF2WithHmacSHA256 (120,000 iterations + unique salt)</td>
+                  <td>Resists offline brute-force attacks while enabling 100% offline authentication &amp; recovery</td>
+                </tr>
+                <tr>
+                  <td><strong>Media Import &amp; Hiding</strong></td>
+                  <td>SAF <code>OpenMultipleDocuments</code> + Android 11+ <code>MediaStore.createDeleteRequest</code></td>
+                  <td>Zero broad storage permissions while reliably removing hidden media from public Gallery</td>
+                </tr>
+                <tr>
+                  <td><strong>Screen &amp; Recents Privacy</strong></td>
+                  <td><code>FLAG_SECURE</code> + Lifecycle auto-lock + Sensor Panic Lock</td>
+                  <td>Blocks screenshots, hides Recents previews, and clears active sessions instantly</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-col">
+          <a class="brand" href="index.html">
+            <img src="assets/img/logo.svg" alt="SmartAi Locker shield logo">
+            <span>
+              SmartAi Locker
+              <span class="brand-sub">Private Vault &amp; Smart Protection</span>
+            </span>
+          </a>
+          <p style="color: var(--text-muted); font-size: 0.9rem; margin-top: 12px; max-width: 34ch;">
+            100% local-first Android vault and app locker with hardware-backed AES-256-GCM encryption and zero cloud storage.
+          </p>
+        </div>
+
+        <div class="footer-col">
+          <h4>Product</h4>
+          <ul>
+            <li><a href="index.html">Home</a></li>
+            <li><a href="features.html">Features</a></li>
+            <li><a href="about.html">About Us</a></li>
+            <li><a href="contact.html">Contact &amp; FAQ</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h4>Legal &amp; Trust</h4>
+          <ul>
+            <li><a href="privacy-policy.html">Privacy Policy</a></li>
+            <li><a href="terms.html">Terms &amp; Conditions</a></li>
+            <li><a href="privacy-policy.html#permissions">Android Permissions</a></li>
+            <li><a href="privacy-policy.html#admob">Advertising &amp; UMP</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h4>Support</h4>
+          <ul>
+            <li><a href="mailto:support@smartailocker.app">support@smartailocker.app</a></li>
+            <li><a href="mailto:privacy@smartailocker.app">privacy@smartailocker.app</a></li>
+            <li><a href="contact.html#faq">Troubleshooting FAQ</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>© 2026 SmartAi Locker. All rights reserved.</span>
+        <span>Package: <code>com.aistudio.smartailocker.kxmpzq</code> • Public Web Portal (No Login Required)</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="assets/js/main.js" defer></script>
+</body>
+</html>

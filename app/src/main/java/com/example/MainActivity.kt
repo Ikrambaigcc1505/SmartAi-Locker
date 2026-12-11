@@ -64,6 +64,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.example.ads.AdManager
 import com.example.ads.BannerAdSlot
+import com.example.config.WebsiteConfig
 import com.example.data.VaultCategory
 import com.example.security.AppLockMonitorService
 import com.example.security.PanicGestureBroadcastReceiver
@@ -205,9 +206,16 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleInterceptIntent(intent: Intent?) {
-        // Public Privacy Policy deep-link or HTTPS URL — works WITHOUT login/PIN authentication
+        // Public Privacy Policy & Terms deep-links / HTTPS URLs — work WITHOUT login/PIN authentication
         if (PrivacyPolicyConfig.isPrivacyPolicyIntent(intent)) {
             viewModel.openPublicPrivacyPolicy()
+            return
+        }
+        if (WebsiteConfig.isTermsIntent(intent)) {
+            val opened = WebsiteConfig.openExternalUrl(this, WebsiteConfig.TERMS_URL)
+            if (!opened) {
+                viewModel.openPublicPrivacyPolicy()
+            }
             return
         }
         if (intent?.getBooleanExtra(PanicLockSensorService.EXTRA_PANIC_LOCK_TRIGGERED, false) == true) {

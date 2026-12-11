@@ -1,121 +1,28 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Privacy Policy — SmartAi Locker</title>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SmartAi Locker Privacy Policy</title>
+  <meta name="description" content="Official public Privacy Policy for SmartAi Locker (com.aistudio.smartailocker.kxmpzq).">
+  <meta http-equiv="refresh" content="0; url=../website/privacy-policy.html">
+  <link rel="canonical" href="https://smartailocker.app/privacy-policy.html">
   <style>
-    :root {
-      --bg: #0b1020;
-      --card: #131b33;
-      --border: #253257;
-      --text: #eef3ff;
-      --muted: #9eb0d6;
-      --accent: #00e5ff;
-      --verified: #22c55e;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.65;
-    }
-    main {
-      max-width: 820px;
-      margin: 0 auto;
-      padding: 32px 20px 64px;
-    }
-    header {
-      background: linear-gradient(135deg, #121b36, #0d1429);
-      border: 1px solid var(--border);
-      border-radius: 20px;
-      padding: 24px;
-      margin-bottom: 20px;
-    }
-    h1 { margin: 0 0 8px; font-size: 1.8rem; }
-    h2 { margin: 0 0 10px; font-size: 1.15rem; color: var(--accent); }
-    p, li { color: var(--muted); }
-    strong { color: var(--text); }
-    .badge {
-      display: inline-block;
-      background: rgba(34, 197, 94, 0.14);
-      color: var(--verified);
-      padding: 4px 12px;
-      border-radius: 999px;
-      font-size: 0.85rem;
-      font-weight: 600;
-    }
-    section {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 20px 22px;
-      margin-bottom: 14px;
-    }
-    ul { padding-left: 20px; margin: 8px 0 0; }
-    a { color: var(--accent); }
-    footer { text-align: center; color: var(--muted); font-size: 0.9rem; margin-top: 24px; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:#0B1020; color:#EEF3FF; padding:32px 20px; line-height:1.6; }
+    main { max-width:760px; margin:0 auto; background:#121A31; border:1px solid rgba(148,163,184,0.2); border-radius:16px; padding:24px; }
+    a { color:#00E5FF; }
   </style>
 </head>
 <body>
   <main>
-    <header>
-      <span class="badge">Publicly Accessible &bull; No Login Required</span>
-      <h1>SmartAi Locker Privacy Policy</h1>
-      <p>Effective Date: December 11, 2026 &bull; Public URL: <a href="https://smartailocker.app/privacy-policy">https://smartailocker.app/privacy-policy</a></p>
-    </header>
-
-    <section>
-      <h2>1. 100% Local &amp; Serverless Architecture</h2>
-      <p>SmartAi Locker is built as an offline-first private vault and app locker. We do not require user accounts, do not operate cloud storage backends, and never upload your hidden photos, videos, audio recordings, documents, locked-app lists, PINs, patterns, or intruder logs off your device.</p>
-    </section>
-
-    <section>
-      <h2>2. Local Vault Files &amp; Encryption</h2>
-      <ul>
-        <li><strong>AES-256-GCM Envelope Encryption:</strong> Every hidden file is encrypted with a unique 256-bit Data Encryption Key wrapped by your device's hardware-backed Android Keystore Master Key and stored in private app-sandboxed storage.</li>
-        <li><strong>Verified Hide &amp; Restore Integrity:</strong> Original files are removed from public storage/Gallery only after encrypted vault staging succeeds; if deletion is denied or fails, the hide operation rolls back cleanly.</li>
-        <li><strong>Credential Hashing:</strong> Master PINs, Decoy PINs, 3x3 Patterns, and offline recovery answers are hashed locally with PBKDF2-HMAC-SHA256 (100,000 iterations) and random 128-bit salts.</li>
-      </ul>
-    </section>
-
-    <section>
-      <h2>3. Storage &amp; Media Permissions</h2>
-      <p>SmartAi Locker does <strong>not</strong> request broad storage permissions (<code>READ_EXTERNAL_STORAGE</code>, <code>WRITE_EXTERNAL_STORAGE</code>, <code>READ_MEDIA_IMAGES</code>, or <code>READ_MEDIA_VIDEO</code>). File selection uses Android's Storage Access Framework so the app only accesses files you explicitly pick, and uses Android MediaStore delete confirmation when removing hidden media from Gallery.</p>
-    </section>
-
-    <section>
-      <h2>4. App Lock &amp; System Monitoring Permissions</h2>
-      <ul>
-        <li><strong>Usage Access (PACKAGE_USAGE_STATS):</strong> Checks foreground package transitions strictly on-device to challenge locked apps. App usage history is never recorded or transmitted.</li>
-        <li><strong>Display Over Other Apps (SYSTEM_ALERT_WINDOW):</strong> Displays the lock prompt over protected apps.</li>
-        <li><strong>Accessibility Guard (BIND_ACCESSIBILITY_SERVICE):</strong> Optional guard observing foreground package names only&mdash;never keystrokes, passwords, or screen content.</li>
-        <li><strong>Device Admin (Optional):</strong> Optional anti-uninstall safeguard that can be deactivated anytime in Android Security Settings.</li>
-      </ul>
-    </section>
-
-    <section>
-      <h2>5. Biometrics, Intruder Camera &amp; Motion Sensors</h2>
-      <ul>
-        <li><strong>Biometrics (USE_BIOMETRIC):</strong> Handled entirely by Android BiometricPrompt; SmartAi Locker never accesses or stores raw biometric templates.</li>
-        <li><strong>Front Camera (CAMERA):</strong> Optional runtime permission activated silently only after 3 consecutive failed unlock attempts; captures are stored locally on your device.</li>
-        <li><strong>Panic Gesture Sensors:</strong> Optional local foreground service monitoring accelerometer and orientation strictly on-device to immediately lock and clear the session on shake or face-down flip.</li>
-      </ul>
-    </section>
-
-    <section>
-      <h2>6. Network Access, Google AdMob &amp; Consent</h2>
-      <p>SmartAi Locker requests <code>INTERNET</code> and <code>ACCESS_NETWORK_STATE</code> solely to serve ads via the Google Mobile Ads SDK (AdMob) and manage privacy preferences through Google's User Messaging Platform (UMP). Ad networks never have access to your local vault files, locked apps, or security credentials.</p>
-    </section>
-
-    <section>
-      <h2>7. User Control, Deletion &amp; Contact</h2>
-      <p>You retain complete control over all local data and may unhide files, erase items permanently, clear intruder logs, or uninstall the app at any time. For privacy inquiries, contact <a href="mailto:privacy@smartailocker.app">privacy@smartailocker.app</a>.</p>
-    </section>
-
-    <footer>&copy; 2026 SmartAi Locker. All vault files stay on your device.</footer>
+    <h1>SmartAi Locker Privacy Policy</h1>
+    <p>Public Document • No Login Required • Package: <code>com.aistudio.smartailocker.kxmpzq</code></p>
+    <p>The full multi-page SmartAi Locker website (including Privacy Policy, Terms &amp; Conditions, Features, About Us, and Contact/FAQ) is hosted in <code>/website/</code>:</p>
+    <ul>
+      <li><a href="../website/privacy-policy.html">Open Privacy Policy</a></li>
+      <li><a href="../website/terms.html">Open Terms &amp; Conditions</a></li>
+      <li><a href="../website/index.html">Open SmartAi Locker Home</a></li>
+    </ul>
   </main>
 </body>
 </html>

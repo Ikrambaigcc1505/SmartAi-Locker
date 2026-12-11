@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pattern
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.config.WebsiteConfig
 import com.example.security.BiometricAuthHelper
 import com.example.ui.components.GlassCard
 import com.example.ui.components.PatternLockPad
@@ -481,17 +483,34 @@ fun OnboardingScreen(
             }
 
             Spacer(modifier = Modifier.height(14.dp))
-            TextButton(
-                onClick = onOpenPrivacyPolicy,
-                modifier = Modifier.testTag("onboarding_privacy_policy_button")
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Default.Policy,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Privacy Policy")
+                TextButton(
+                    onClick = onOpenPrivacyPolicy,
+                    modifier = Modifier.testTag("onboarding_privacy_policy_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Policy,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Privacy Policy")
+                }
+                TextButton(
+                    onClick = { WebsiteConfig.openExternalUrl(context, WebsiteConfig.TERMS_URL) },
+                    modifier = Modifier.testTag("onboarding_terms_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Description,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Terms")
+                }
             }
         }
     }

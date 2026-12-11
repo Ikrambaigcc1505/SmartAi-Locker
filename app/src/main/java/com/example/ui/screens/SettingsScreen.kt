@@ -22,13 +22,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CameraFront
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.LockReset
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pattern
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Policy
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -61,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.config.WebsiteConfig
 import com.example.data.AccentTheme
 import com.example.data.AuthMethod
 import com.example.data.AutoLockPreset
@@ -410,7 +414,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Public Privacy Policy & AdMob Consent Readiness
+            // Public Privacy Policy, Terms & Official Website Links
             item {
                 GlassCard(
                     modifier = Modifier
@@ -435,12 +439,49 @@ fun SettingsScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                "Local vault data, permissions, AdMob UMP consent & public URL",
+                                "In-app policy, local data disclosures & AdMob UMP consent",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { WebsiteConfig.openExternalUrl(context, WebsiteConfig.PRIVACY_POLICY_URL) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_hosted_privacy_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Web Policy")
+                        }
+                        OutlinedButton(
+                            onClick = { WebsiteConfig.openExternalUrl(context, WebsiteConfig.TERMS_URL) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_hosted_terms_button")
+                        ) {
+                            Icon(Icons.Default.Gavel, contentDescription = null)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Terms")
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = { WebsiteConfig.openExternalUrl(context, WebsiteConfig.WEBSITE_URL) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_official_website_button")
+                    ) {
+                        Icon(Icons.Default.Public, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Visit SmartAi Locker Website & FAQ")
                     }
                 }
             }
