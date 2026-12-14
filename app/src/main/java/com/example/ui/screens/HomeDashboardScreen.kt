@@ -569,7 +569,7 @@ fun HomeDashboardScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         AssistChip(
-                            onClick = { WebsiteConfig.openExternalUrl(context, WebsiteConfig.PRIVACY_POLICY_URL) },
+                            onClick = { WebsiteConfig.openPrivacyPolicy(context, onOpenPrivacyPolicy) },
                             label = { Text("Web Policy", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             leadingIcon = {
                                 Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))

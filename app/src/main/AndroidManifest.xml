@@ -104,12 +104,12 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:scheme="https"
-                    android:host="smartailocker.app"
-                    android:pathPrefix="/privacy-policy" />
+                    android:host="ikrambaigcc1505.github.io"
+                    android:pathPrefix="/SmartAi-Locker/privacy-policy" />
                 <data
                     android:scheme="https"
-                    android:host="smartailocker.app"
-                    android:pathPrefix="/terms" />
+                    android:host="ikrambaigcc1505.github.io"
+                    android:pathPrefix="/SmartAi-Locker/terms" />
             </intent-filter>
         </activity>
 

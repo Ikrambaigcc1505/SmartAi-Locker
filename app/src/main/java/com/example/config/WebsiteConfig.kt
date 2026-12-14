@@ -6,15 +6,17 @@ import android.net.Uri
 import android.widget.Toast
 
 /**
- * Centralized App-to-Website URL and deep-link configuration for SmartAi Locker.
+ * Centralized App-to-Website URL and deep-link configuration (`SITE_CONFIG` / [WebsiteConfig]).
  * Updating [WEBSITE_BASE_URL] automatically updates all Dashboard, Settings,
- * Privacy Policy, Terms & Conditions, and Play Store/App Store metadata references.
+ * Lock Screen, Onboarding, Privacy Policy, and Terms & Conditions references.
  */
+typealias SITE_CONFIG = WebsiteConfig
+
 object WebsiteConfig {
 
-    const val WEBSITE_BASE_URL = "https://smartailocker.app"
+    const val WEBSITE_BASE_URL = "https://ikrambaigcc1505.github.io/SmartAi-Locker"
 
-    const val WEBSITE_URL = WEBSITE_BASE_URL
+    const val WEBSITE_URL = "$WEBSITE_BASE_URL/"
     const val FEATURES_URL = "$WEBSITE_BASE_URL/features.html"
     const val ABOUT_URL = "$WEBSITE_BASE_URL/about.html"
     const val PRIVACY_POLICY_URL = "$WEBSITE_BASE_URL/privacy-policy.html"
@@ -27,9 +29,15 @@ object WebsiteConfig {
     const val DEEP_LINK_PRIVACY_POLICY_URI = "$DEEP_LINK_SCHEME://privacy-policy"
     const val DEEP_LINK_TERMS_URI = "$DEEP_LINK_SCHEME://terms"
 
-    const val EFFECTIVE_DATE = "December 11, 2026"
+    const val EFFECTIVE_DATE = "December 14, 2026"
     const val SUPPORT_EMAIL = "support@smartailocker.app"
     const val PRIVACY_EMAIL = "privacy@smartailocker.app"
+
+    private val configuredHost: String
+        get() = Uri.parse(WEBSITE_BASE_URL).host?.lowercase().orEmpty()
+
+    private val configuredBasePath: String
+        get() = Uri.parse(WEBSITE_BASE_URL).path?.lowercase()?.trimEnd('/').orEmpty()
 
     fun openExternalUrl(context: Context, url: String): Boolean {
         return runCatching {
@@ -39,8 +47,14 @@ object WebsiteConfig {
             context.startActivity(intent)
             true
         }.getOrElse {
-            Toast.makeText(context, "No browser found to open $url", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Opening offline policy view (no browser available)", Toast.LENGTH_SHORT).show()
             false
+        }
+    }
+
+    fun openPrivacyPolicy(context: Context, onOfflineFallback: () -> Unit) {
+        if (!openExternalUrl(context, PRIVACY_POLICY_URL)) {
+            onOfflineFallback()
         }
     }
 
@@ -48,16 +62,19 @@ object WebsiteConfig {
         val data = intent?.data ?: return false
         val scheme = data.scheme?.lowercase().orEmpty()
         val host = data.host?.lowercase().orEmpty()
-        val path = data.path?.lowercase().orEmpty()
+        val path = data.path?.lowercase().orEmpty().trimEnd('/')
 
         if (scheme == DEEP_LINK_SCHEME &&
-            (host == "privacy-policy" || path.contains("privacy-policy"))
+            (host == "privacy-policy" || path.endsWith("privacy-policy"))
         ) {
             return true
         }
+        val expectedHost = configuredHost
+        val basePath = configuredBasePath
         if ((scheme == "https" || scheme == "http") &&
-            host == "smartailocker.app" &&
-            (path == "/privacy-policy" || path == "/privacy-policy/" || path == "/privacy-policy.html")
+            expectedHost.isNotEmpty() &&
+            host == expectedHost &&
+            (path == "$basePath/privacy-policy" || path == "$basePath/privacy-policy.html")
         ) {
             return true
         }
@@ -68,14 +85,19 @@ object WebsiteConfig {
         val data = intent?.data ?: return false
         val scheme = data.scheme?.lowercase().orEmpty()
         val host = data.host?.lowercase().orEmpty()
-        val path = data.path?.lowercase().orEmpty()
+        val path = data.path?.lowercase().orEmpty().trimEnd('/')
 
-        if (scheme == DEEP_LINK_SCHEME && (host == "terms" || path.contains("terms"))) {
+        if (scheme == DEEP_LINK_SCHEME &&
+            (host == "terms" || path.endsWith("terms"))
+        ) {
             return true
         }
+        val expectedHost = configuredHost
+        val basePath = configuredBasePath
         if ((scheme == "https" || scheme == "http") &&
-            host == "smartailocker.app" &&
-            (path == "/terms" || path == "/terms/" || path == "/terms.html")
+            expectedHost.isNotEmpty() &&
+            host == expectedHost &&
+            (path == "$basePath/terms" || path == "$basePath/terms.html")
         ) {
             return true
         }

@@ -452,7 +452,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
-                            onClick = { WebsiteConfig.openExternalUrl(context, WebsiteConfig.PRIVACY_POLICY_URL) },
+                            onClick = { WebsiteConfig.openPrivacyPolicy(context, onOpenPrivacyGuarantee) },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("settings_hosted_privacy_button")
