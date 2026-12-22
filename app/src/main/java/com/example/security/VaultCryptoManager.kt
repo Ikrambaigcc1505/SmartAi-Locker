@@ -50,6 +50,15 @@ object VaultCryptoManager {
     const val BACKUP_MAGIC_V2 = "SMARTVAULT_STREAM_V2"
 
     private val secureRandom = SecureRandom()
+    private val keyStoreLock = Any()
+
+    private fun getPbkdf2Factory(): SecretKeyFactory {
+        return try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        } catch (_: java.security.NoSuchAlgorithmException) {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA1")
+        }
+    }
 
     fun generateSaltBase64(): String {
         val salt = ByteArray(16)
@@ -60,7 +69,7 @@ object VaultCryptoManager {
     fun hashSecret(secret: String, saltBase64: String): String {
         val salt = Base64.decode(saltBase64, Base64.NO_WRAP)
         val spec = PBEKeySpec(secret.toCharArray(), salt, PBKDF2_ITERATIONS, 256)
-        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val factory = getPbkdf2Factory()
         val derived = factory.generateSecret(spec).encoded
         return Base64.encodeToString(derived, Base64.NO_WRAP)
     }
@@ -72,10 +81,17 @@ object VaultCryptoManager {
         return MessageDigest.isEqual(actual, expected)
     }
 
-    private fun getOrCreateMasterKey(): SecretKey {
+    private fun getOrCreateMasterKey(): SecretKey = synchronized(keyStoreLock) {
         val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val existing = keyStore.getKey(MASTER_KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
+        val existing = try {
+            keyStore.getKey(MASTER_KEY_ALIAS, null) as? SecretKey
+        } catch (t: Throwable) {
+            throw IllegalStateException(
+                "Android Keystore master key is temporarily unavailable or invalidated (${t.javaClass.simpleName}).",
+                t
+            )
+        }
+        if (existing != null) return@synchronized existing
 
         val keyGenerator = KeyGenerator.getInstance(
             KeyProperties.KEY_ALGORITHM_AES,
@@ -91,7 +107,7 @@ object VaultCryptoManager {
             .setRandomizedEncryptionRequired(true)
             .build()
         keyGenerator.init(spec)
-        return keyGenerator.generateKey()
+        return@synchronized keyGenerator.generateKey()
     }
 
     fun encryptBytesWithKeystore(plainBytes: ByteArray): ByteArray {
@@ -111,7 +127,7 @@ object VaultCryptoManager {
         val iv: ByteArray
         if (keyStoreRandomIv) {
             cipher.init(Cipher.ENCRYPT_MODE, key)
-            iv = cipher.iv
+            iv = cipher.iv ?: throw IllegalStateException("Android Keystore cipher did not return an IV.")
         } else {
             iv = ByteArray(GCM_IV_LENGTH_BYTES).also { secureRandom.nextBytes(it) }
             cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
@@ -192,8 +208,7 @@ object VaultCryptoManager {
         var totalPlainBytes = 0L
         try {
             FileOutputStream(destFile).use { fos ->
-                val bos = BufferedOutputStream(fos, STREAM_CHUNK_BYTES_V3)
-                val dos = DataOutputStream(bos)
+                val dos = DataOutputStream(fos)
                 dos.write(STREAM_FILE_MAGIC_V3)
                 dos.writeInt(wrappedDek.size)
                 dos.write(wrappedDek)
@@ -251,7 +266,7 @@ object VaultCryptoManager {
     ): Long {
         require(sourceFile.exists()) { "Encrypted vault payload is missing." }
         FileInputStream(sourceFile).use { fis ->
-            val bis = BufferedInputStream(fis, STREAM_CHUNK_BYTES_V3)
+            val bis = BufferedInputStream(fis, 16 * 1024)
             bis.mark(STREAM_FILE_MAGIC_V3.size + 4)
             val probe = ByteArray(STREAM_FILE_MAGIC_V3.size)
             val probeRead = bis.read(probe)
@@ -360,7 +375,7 @@ object VaultCryptoManager {
         require(passphrase.length >= 4) { "Passphrase must be at least 4 characters." }
         val salt = ByteArray(16).also { secureRandom.nextBytes(it) }
         val key = deriveAes256Key(passphrase, salt)
-        val dataOut = DataOutputStream(BufferedOutputStream(rawOut, BACKUP_CHUNK_BYTES))
+        val dataOut = DataOutputStream(rawOut)
         val magic = BACKUP_MAGIC_V2.toByteArray(Charsets.UTF_8)
         dataOut.writeInt(magic.size)
         dataOut.write(magic)
@@ -489,7 +504,7 @@ object VaultCryptoManager {
 
     private fun deriveAes256Key(passphrase: String, salt: ByteArray): SecretKeySpec {
         val spec = PBEKeySpec(passphrase.toCharArray(), salt, PBKDF2_ITERATIONS, 256)
-        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val factory = getPbkdf2Factory()
         val keyBytes = factory.generateSecret(spec).encoded
         return SecretKeySpec(keyBytes, "AES")
     }
@@ -536,7 +551,7 @@ object VaultCryptoManager {
             val iv: ByteArray
             if (keyStoreRandomIv) {
                 cipher.init(Cipher.ENCRYPT_MODE, key)
-                iv = cipher.iv
+                iv = cipher.iv ?: throw IllegalStateException("Android Keystore cipher did not return an IV.")
             } else {
                 secureRandom.nextBytes(reusableIv)
                 iv = reusableIv

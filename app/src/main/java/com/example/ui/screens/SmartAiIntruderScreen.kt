@@ -74,6 +74,8 @@ import com.example.data.IntruderLogEntity
 import com.example.data.SecurityConfigState
 import com.example.data.SmartAiClassifier
 import com.example.data.SystemPermissionStatus
+import com.example.security.findActivity
+import com.example.security.safeLaunch
 import com.example.ui.components.GlassCard
 import com.example.ui.components.formatFileSize
 import com.example.ui.components.formatTimestamp
@@ -102,7 +104,7 @@ fun SmartAiIntruderScreen(
     onWatchRewardedUnlock: (Activity?) -> Unit
 ) {
     val context = LocalContext.current
-    val activity = context as? Activity
+    val activity = remember(context) { context.findActivity() }
     val lifecycleOwner = LocalLifecycleOwner.current
     var selectedTab by remember { mutableIntStateOf(0) }
 
@@ -259,7 +261,14 @@ fun SmartAiIntruderScreen(
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Button(
-                                        onClick = { scanPickerLauncher.launch(arrayOf("*/*")) },
+                                        onClick = {
+                                            scanPickerLauncher.safeLaunch(
+                                                context = context,
+                                                input = arrayOf("*/*"),
+                                                tag = "SmartAiScanPicker",
+                                                unavailableMessage = "No document picker available to scan files."
+                                            )
+                                        },
                                         modifier = Modifier
                                             .weight(1f)
                                             .testTag("ai_scan_files_button")
@@ -370,7 +379,12 @@ fun SmartAiIntruderScreen(
                                         checked = config.intruderSelfieEnabled,
                                         onCheckedChange = { enabled ->
                                             if (enabled && !permissionStatus.cameraGranted) {
-                                                cameraPermLauncher.launch(Manifest.permission.CAMERA)
+                                                cameraPermLauncher.safeLaunch(
+                                                    context = context,
+                                                    input = Manifest.permission.CAMERA,
+                                                    tag = "SmartAiCameraSwitch",
+                                                    unavailableMessage = "Unable to request Camera permission on this device."
+                                                )
                                             } else {
                                                 onToggleIntruderSelfie(enabled)
                                             }
@@ -382,7 +396,12 @@ fun SmartAiIntruderScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (!permissionStatus.cameraGranted) {
                                         Button(onClick = {
-                                            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+                                            cameraPermLauncher.safeLaunch(
+                                                context = context,
+                                                input = Manifest.permission.CAMERA,
+                                                tag = "SmartAiGrantCameraBtn",
+                                                unavailableMessage = "Unable to request Camera permission on this device."
+                                            )
                                         }) {
                                             Text("Grant Camera")
                                         }
@@ -524,7 +543,18 @@ private fun IntruderLogCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             val bmp = remember(photoBytes) {
-                photoBytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+                photoBytes?.let { bytes ->
+                    runCatching {
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                        var sample = 1
+                        while (bounds.outWidth / sample > 512 || bounds.outHeight / sample > 512) {
+                            sample *= 2
+                        }
+                        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+                    }.getOrNull()
+                }
             }
             if (bmp != null) {
                 Image(

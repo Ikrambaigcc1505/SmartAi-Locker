@@ -3,7 +3,7 @@ package com.example.config
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.widget.Toast
+import com.example.security.startActivitySafely
 
 /**
  * Centralized App-to-Website URL and deep-link configuration (`SITE_CONFIG` / [WebsiteConfig]).
@@ -24,6 +24,7 @@ object WebsiteConfig {
     const val TERMS_URL = "$WEBSITE_BASE_URL/terms.html"
     const val TERMS_CLEAN_URL = "$WEBSITE_BASE_URL/terms"
     const val CONTACT_URL = "$WEBSITE_BASE_URL/contact.html"
+    const val VERSION_MANIFEST_URL = "$WEBSITE_BASE_URL/version.json"
 
     const val DEEP_LINK_SCHEME = "smartailocker"
     const val DEEP_LINK_PRIVACY_POLICY_URI = "$DEEP_LINK_SCHEME://privacy-policy"
@@ -40,16 +41,14 @@ object WebsiteConfig {
         get() = Uri.parse(WEBSITE_BASE_URL).path?.lowercase()?.trimEnd('/').orEmpty()
 
     fun openExternalUrl(context: Context, url: String): Boolean {
-        return runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            true
-        }.getOrElse {
-            Toast.makeText(context, "Opening offline policy view (no browser available)", Toast.LENGTH_SHORT).show()
-            false
-        }
+        val intent = runCatching {
+            Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        }.getOrNull() ?: return false
+        return context.startActivitySafely(
+            intent = intent,
+            tag = "WebsiteConfig",
+            errorMessage = "Opening offline policy view (no browser available)"
+        )
     }
 
     fun openPrivacyPolicy(context: Context, onOfflineFallback: () -> Unit) {

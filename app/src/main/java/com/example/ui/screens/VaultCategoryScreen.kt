@@ -2,16 +2,21 @@ package com.example.ui.screens
 
 import android.graphics.Bitmap
 import android.net.Uri
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,6 +30,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
@@ -33,10 +40,12 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -62,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -71,6 +81,9 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.VaultCategory
 import com.example.data.VaultItemEntity
+import com.example.security.findActivity
+import com.example.security.safeLaunch
+import com.example.security.showToastSafe
 import com.example.ui.components.GlassCard
 import com.example.ui.components.formatFileSize
 import com.example.ui.components.formatTimestamp
@@ -88,28 +101,148 @@ fun VaultCategoryScreen(
     onImportUris: (List<Uri>) -> Unit,
     onOpenItem: (VaultItemEntity) -> Unit,
     onUnhideItem: (VaultItemEntity) -> Unit,
+    onUnhideItems: (List<VaultItemEntity>) -> Unit = { list -> list.firstOrNull()?.let(onUnhideItem) },
+    onSystemPickerStateChanged: (Boolean) -> Unit = {},
     onSoftDeleteItem: (VaultItemEntity) -> Unit,
     onPermanentDeleteItem: (VaultItemEntity) -> Unit
 ) {
+    val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
     var itemToPermDelete by remember { mutableStateOf<VaultItemEntity?>(null) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var isSelectionMode by remember { mutableStateOf(false) }
+
+    // Prune stale IDs if items changed after restore or deletion
+    val validIds = remember(items) { items.map { it.id }.toSet() }
+    val activeSelectedIds = remember(selectedIds, validIds) { selectedIds intersect validIds }
+
+    val safeMaxPickItems = remember {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            runCatching { android.provider.MediaStore.getPickImagesMaxLimit().coerceIn(2, 100) }
+                .getOrDefault(50)
+        } else {
+            50
+        }
+    }
+    var lastPickerLaunchMs by remember { mutableStateOf(0L) }
+
+    fun deliverPickedUris(uris: List<Uri>) {
+        onSystemPickerStateChanged(false)
+        val validUris = uris.filter { it != Uri.EMPTY }
+        if (validUris.isEmpty()) return
+        runCatching {
+            onImportUris(validUris)
+        }.onFailure { err ->
+            Log.e("VaultCategoryScreen", "Failed delivering picked URIs", err)
+            context.showToastSafe("Could not import selected file(s). Please try again.")
+        }
+    }
 
     // Zero-permission SAF OpenMultipleDocuments grants deletable document/MediaStore URIs
     // so SmartAi Locker can move & remove hidden photos, videos, audio, and documents from Gallery/storage.
     val documentPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        if (uris.isNotEmpty()) onImportUris(uris)
+        deliverPickedUris(uris)
+    }
+
+    val visualMediaFallbackLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = safeMaxPickItems)
+    ) { uris ->
+        deliverPickedUris(uris)
+    }
+
+    val getContentFallbackLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetMultipleContents()
+    ) { uris ->
+        deliverPickedUris(uris)
     }
 
     fun launchImportPicker() {
-        val mimeFilters = when (category) {
-            VaultCategory.PHOTOS -> arrayOf("image/*")
-            VaultCategory.VIDEOS -> arrayOf("video/*")
-            VaultCategory.AUDIO -> arrayOf("audio/*")
-            VaultCategory.DOCUMENTS -> arrayOf("*/*")
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastPickerLaunchMs < 500L) {
+            Log.d("VaultCategoryScreen", "Debounced rapid '+' click")
+            return
         }
-        documentPickerLauncher.launch(mimeFilters)
+        val hostActivity = context.findActivity()
+        if (hostActivity == null || hostActivity.isFinishing || hostActivity.isDestroyed) {
+            Log.w("VaultCategoryScreen", "Ignored '+' click without an active host Activity")
+            context.showToastSafe("Please reopen SmartAi Locker and try again.")
+            return
+        }
+        lastPickerLaunchMs = now
+        onSystemPickerStateChanged(true)
+        var launched = false
+        try {
+            val mimeFilters = when (category) {
+                VaultCategory.PHOTOS -> arrayOf("image/*")
+                VaultCategory.VIDEOS -> arrayOf("video/*")
+                VaultCategory.AUDIO -> arrayOf("audio/*")
+                VaultCategory.DOCUMENTS -> arrayOf("*/*")
+            }
+
+            launched = documentPickerLauncher.safeLaunch(
+                context = hostActivity,
+                input = mimeFilters,
+                tag = "VaultImportPrimary",
+                unavailableMessage = null
+            )
+
+            if (!launched && category != VaultCategory.DOCUMENTS) {
+                launched = documentPickerLauncher.safeLaunch(
+                    context = hostActivity,
+                    input = arrayOf("*/*"),
+                    tag = "VaultImportWildcardFallback",
+                    unavailableMessage = null
+                )
+            }
+
+            if (!launched) {
+                launched = when (category) {
+                    VaultCategory.PHOTOS -> visualMediaFallbackLauncher.safeLaunch(
+                        context = hostActivity,
+                        input = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        tag = "VaultImportPhotoPicker",
+                        unavailableMessage = null
+                    )
+                    VaultCategory.VIDEOS -> visualMediaFallbackLauncher.safeLaunch(
+                        context = hostActivity,
+                        input = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
+                        tag = "VaultImportVideoPicker",
+                        unavailableMessage = null
+                    )
+                    VaultCategory.AUDIO -> getContentFallbackLauncher.safeLaunch(
+                        context = hostActivity,
+                        input = "audio/*",
+                        tag = "VaultImportAudioContent",
+                        unavailableMessage = null
+                    )
+                    VaultCategory.DOCUMENTS -> getContentFallbackLauncher.safeLaunch(
+                        context = hostActivity,
+                        input = "*/*",
+                        tag = "VaultImportDocContent",
+                        unavailableMessage = null
+                    )
+                }
+            }
+
+            if (!launched && category != VaultCategory.DOCUMENTS) {
+                launched = getContentFallbackLauncher.safeLaunch(
+                    context = hostActivity,
+                    input = "*/*",
+                    tag = "VaultImportFinalFallback",
+                    unavailableMessage = null
+                )
+            }
+        } catch (t: Throwable) {
+            Log.e("VaultCategoryScreen", "Unexpected error launching '+' picker", t)
+            launched = false
+        } finally {
+            if (!launched) {
+                onSystemPickerStateChanged(false)
+                context.showToastSafe("No compatible file or media picker found on this device.")
+            }
+        }
     }
 
     val filtered = remember(items, searchQuery) {
@@ -120,34 +253,86 @@ fun VaultCategoryScreen(
         }
     }
 
+    fun toggleSelection(id: String) {
+        selectedIds = if (activeSelectedIds.contains(id)) {
+            activeSelectedIds - id
+        } else {
+            activeSelectedIds + id
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Column {
-                        Text(category.title, style = MaterialTheme.typography.titleLarge)
                         Text(
-                            category.supportedFormats,
+                            text = if (isSelectionMode) "${activeSelectedIds.size} Selected" else category.title,
+                            style = MaterialTheme.typography.titleLarge
+                        )
+                        Text(
+                            text = if (isSelectionMode) "Tap items to select for batch Unhide" else category.supportedFormats,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("category_back_button")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    IconButton(
+                        onClick = {
+                            if (isSelectionMode) {
+                                isSelectionMode = false
+                                selectedIds = emptySet()
+                            } else {
+                                onBack()
+                            }
+                        },
+                        modifier = Modifier.testTag("category_back_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isSelectionMode) Icons.Default.Close else Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = if (isSelectionMode) "Exit selection mode" else "Back"
+                        )
+                    }
+                },
+                actions = {
+                    if (filtered.isNotEmpty()) {
+                        if (isSelectionMode) {
+                            IconButton(
+                                onClick = {
+                                    val allFilteredIds = filtered.map { it.id }.toSet()
+                                    selectedIds = if (activeSelectedIds.size == allFilteredIds.size) {
+                                        emptySet()
+                                    } else {
+                                        allFilteredIds
+                                    }
+                                },
+                                modifier = Modifier.testTag("select_all_vault_items_button")
+                            ) {
+                                Icon(Icons.Default.SelectAll, contentDescription = "Select all")
+                            }
+                        } else {
+                            IconButton(
+                                onClick = { isSelectionMode = true },
+                                modifier = Modifier.testTag("toggle_multi_select_button")
+                            ) {
+                                Icon(Icons.Default.CheckBoxOutlineBlank, contentDescription = "Select multiple files")
+                            }
+                        }
                     }
                 }
             )
         },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { launchImportPicker() },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.testTag("vault_import_fab")
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "Import & Hide Files")
+            if (!isSelectionMode) {
+                FloatingActionButton(
+                    onClick = { launchImportPicker() },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.testTag("vault_import_fab")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Import & Hide Files")
+                }
             }
         }
     ) { innerPadding ->
@@ -168,6 +353,51 @@ fun VaultCategoryScreen(
                     .fillMaxWidth()
                     .padding(vertical = 8.dp)
             )
+
+            if (isSelectionMode) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${activeSelectedIds.size} of ${filtered.size} selected",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    val chosen = filtered.filter { activeSelectedIds.contains(it.id) }
+                                    if (chosen.isNotEmpty()) {
+                                        onUnhideItems(chosen)
+                                        isSelectionMode = false
+                                        selectedIds = emptySet()
+                                    }
+                                },
+                                enabled = activeSelectedIds.isNotEmpty(),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 40.dp)
+                                    .testTag("batch_unhide_button")
+                            ) {
+                                Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Unhide Selected")
+                            }
+                        }
+                    }
+                }
+            }
 
             transferProgress?.let { progress ->
                 VaultTransferProgressBanner(
@@ -215,11 +445,20 @@ fun VaultCategoryScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(filtered, key = { it.id }) { item ->
+                        val isSelected = activeSelectedIds.contains(item.id)
                         VaultFileCard(
                             category = category,
                             item = item,
+                            selectionMode = isSelectionMode,
+                            selected = isSelected,
                             onLoadThumbnail = onLoadThumbnail,
-                            onOpen = { onOpenItem(item) },
+                            onClick = {
+                                if (isSelectionMode) toggleSelection(item.id) else onOpenItem(item)
+                            },
+                            onLongClick = {
+                                isSelectionMode = true
+                                toggleSelection(item.id)
+                            },
                             onUnhide = { onUnhideItem(item) },
                             onSoftDelete = { onSoftDeleteItem(item) },
                             onRequestPermanentDelete = { itemToPermDelete = item }
@@ -309,12 +548,16 @@ private fun VaultTransferProgressBanner(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun VaultFileCard(
     category: VaultCategory,
     item: VaultItemEntity,
+    selectionMode: Boolean,
+    selected: Boolean,
     onLoadThumbnail: suspend (VaultItemEntity) -> Bitmap?,
-    onOpen: () -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onUnhide: () -> Unit,
     onSoftDelete: () -> Unit,
     onRequestPermanentDelete: () -> Unit
@@ -334,11 +577,27 @@ private fun VaultFileCard(
         }
     }
 
-    GlassCard(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
+    GlassCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            ),
+        highlightBorder = selected
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (selectionMode) {
+                Checkbox(
+                    checked = selected,
+                    onCheckedChange = { onClick() },
+                    modifier = Modifier.testTag("select_item_${item.id}")
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+            }
             Box(
                 modifier = Modifier
                     .size(52.dp)
@@ -386,45 +645,65 @@ private fun VaultFileCard(
                 }
             }
 
-            Box {
-                IconButton(onClick = { menuExpanded = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "File options")
-                }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false }
+            if (!selectionMode) {
+                // Direct one-tap Unhide / Restore button
+                IconButton(
+                    onClick = onUnhide,
+                    modifier = Modifier.testTag("unhide_item_${item.id}")
                 ) {
-                    DropdownMenuItem(
-                        text = { Text("Unhide & Restore to Device") },
-                        leadingIcon = { Icon(Icons.Default.LockOpen, contentDescription = null) },
-                        onClick = {
-                            menuExpanded = false
-                            onUnhide()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Move to Trash (Soft Delete)") },
-                        leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
-                        onClick = {
-                            menuExpanded = false
-                            onSoftDelete()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Delete Permanently", color = MaterialTheme.colorScheme.error) },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Default.DeleteForever,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            onRequestPermanentDelete()
-                        }
+                    Icon(
+                        imageVector = Icons.Default.LockOpen,
+                        contentDescription = "Unhide & Restore ${item.originalName}",
+                        tint = MaterialTheme.colorScheme.primary
                     )
                 }
+
+                Box {
+                    IconButton(onClick = { menuExpanded = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "File options")
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Unhide & Restore to Device") },
+                            leadingIcon = { Icon(Icons.Default.LockOpen, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onUnhide()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Move to Trash (Soft Delete)") },
+                            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onSoftDelete()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete Permanently", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.DeleteForever,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onRequestPermanentDelete()
+                            }
+                        )
+                    }
+                }
+            } else {
+                Icon(
+                    imageVector = if (selected) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                    contentDescription = null,
+                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }

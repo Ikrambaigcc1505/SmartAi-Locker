@@ -205,4 +205,35 @@ class AppLockEngineTest {
         AppLockEngine.revokePackageUnlock(targetApp)
         assertFalse(AppLockEngine.isPackageTemporarilyUnlocked(targetApp, autoLockSeconds = 60, nowMs = 1_300L))
     }
+
+    @Test
+    fun temporaryGuardSuppressionAllowsTransientViewersAndResumesStrictLocking() {
+        val locked = setOf(targetApp)
+
+        // When transient suppression is active (e.g., SAF picker or FileProvider doc handoff), allow
+        AppLockEngine.setTemporaryGuardSuppression(true)
+        assertTrue(AppLockEngine.isTemporaryGuardSuppressed())
+        val suppressedDecision = AppLockEngine.evaluateForegroundTransition(
+            foregroundPackage = targetApp,
+            ownPackageName = ownPackage,
+            lockedPackages = locked,
+            settingsLocked = false,
+            autoLockSeconds = 0,
+            nowMs = 3_000L
+        )
+        assertEquals(AppLockEngine.EnforcementDecision.Allow, suppressedDecision)
+
+        // Clearing suppression restores strict blocking immediately
+        AppLockEngine.setTemporaryGuardSuppression(false)
+        assertFalse(AppLockEngine.isTemporaryGuardSuppressed())
+        val resumedDecision = AppLockEngine.evaluateForegroundTransition(
+            foregroundPackage = targetApp,
+            ownPackageName = ownPackage,
+            lockedPackages = locked,
+            settingsLocked = false,
+            autoLockSeconds = 0,
+            nowMs = 3_100L
+        )
+        assertEquals(AppLockEngine.EnforcementDecision.Block(targetApp), resumedDecision)
+    }
 }

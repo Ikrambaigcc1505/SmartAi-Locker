@@ -244,15 +244,37 @@ object SmartAiClassifier {
     fun inspectUriForSuggestion(context: Context, uri: Uri): AiScanCandidate {
         var displayName = "document_${System.currentTimeMillis()}"
         var sizeBytes = 0L
-        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                if (nameIdx >= 0) displayName = cursor.getString(nameIdx) ?: displayName
-                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) sizeBytes = cursor.getLong(sizeIdx)
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                        val raw = cursor.getString(nameIdx)
+                        if (!raw.isNullOrBlank()) {
+                            displayName = raw
+                                .replace(Regex("[\\\\/\\u0000-\\u001F]"), "_")
+                                .trim()
+                                .trim('.')
+                                .take(180)
+                                .ifBlank { displayName }
+                        }
+                    }
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        sizeBytes = cursor.getLong(sizeIdx).coerceAtLeast(0L)
+                    }
+                }
             }
         }
-        val mimeType = context.contentResolver.getType(uri) ?: guessMimeFromName(displayName)
+        val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: guessMimeFromName(displayName)
         val snippet = runCatching {
             if (mimeType.startsWith("text/") || mimeType == "application/pdf") {
                 context.contentResolver.openInputStream(uri)?.use { stream ->

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,16 +24,19 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,6 +74,7 @@ import com.example.data.InstalledAppInfo
 import com.example.data.SecurityConfigState
 import com.example.data.SystemPermissionStatus
 import com.example.security.SystemPermissionsHelper
+import com.example.security.safeLaunch
 import com.example.ui.components.GlassCard
 import com.example.ui.components.PermissionDisclosureBottomSheet
 import com.example.ui.components.PermissionDisclosureSpec
@@ -88,8 +93,10 @@ fun AppLockerScreen(
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onToggleAppLock: (InstalledAppInfo, Boolean) -> Unit,
+    onLaunchApp: (InstalledAppInfo) -> Unit = {},
     onToggleSettingsLock: (Boolean) -> Unit,
-    onToggleNotificationLock: (Boolean) -> Unit
+    onToggleNotificationLock: (Boolean) -> Unit,
+    onToggleKeepUnlockedDuringPlayback: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val vaultColors = LocalVaultColors.current
@@ -280,7 +287,12 @@ fun AppLockerScreen(
                                 purposeDescription = "Optional safeguard that blocks unauthorized removal of SmartAI Locker while Device Settings protection is active.",
                                 privacyGuarantee = "You can deactivate Device Admin anytime from Android Security Settings or this screen.",
                                 onConfirm = {
-                                    deviceAdminLauncher.launch(SystemPermissionsHelper.createDeviceAdminIntent(context))
+                                    deviceAdminLauncher.safeLaunch(
+                                        context = context,
+                                        input = SystemPermissionsHelper.createDeviceAdminIntent(context),
+                                        tag = "AppLockerDeviceAdmin",
+                                        unavailableMessage = "Device Admin settings unavailable on this device."
+                                    )
                                 }
                             )
                         }
@@ -408,6 +420,35 @@ fun AppLockerScreen(
                             onCheckedChange = onToggleNotificationLock
                         )
                     }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.PlayCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Video Playback Lock Pause", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = if (config.keepUnlockedDuringPlayback) {
+                                    "ON — Pauses auto-lock while watching vault media or previewing docs"
+                                } else {
+                                    "OFF — Strict auto-lock timer applies immediately"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = config.keepUnlockedDuringPlayback,
+                            onCheckedChange = onToggleKeepUnlockedDuringPlayback,
+                            modifier = Modifier.testTag("applocker_playback_lock_pause_switch")
+                        )
+                    }
                 }
             }
 
@@ -442,6 +483,7 @@ fun AppLockerScreen(
             items(filteredApps, key = { it.packageName }) { app ->
                 InstalledAppLockRow(
                     app = app,
+                    onOpenApp = { onLaunchApp(app) },
                     onToggle = { locked -> onToggleAppLock(app, locked) }
                 )
             }
@@ -514,6 +556,7 @@ private fun PermissionActionRow(
 @Composable
 private fun InstalledAppLockRow(
     app: InstalledAppInfo,
+    onOpenApp: () -> Unit,
     onToggle: (Boolean) -> Unit
 ) {
     GlassCard(modifier = Modifier.fillMaxWidth()) {
@@ -538,6 +581,23 @@ private fun InstalledAppLockRow(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            Spacer(modifier = Modifier.width(6.dp))
+            FilledTonalButton(
+                onClick = onOpenApp,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 40.dp)
+                    .testTag("open_app_button_${app.packageName}")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                    contentDescription = "Open ${app.appName}",
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Open", style = MaterialTheme.typography.labelMedium)
+            }
+            Spacer(modifier = Modifier.width(8.dp))
             Switch(
                 checked = app.isLocked,
                 onCheckedChange = onToggle,
@@ -560,9 +620,10 @@ private fun AppDrawableIcon(packageName: String, drawable: Drawable?) {
             value = decoded
         }
     }
-    if (bmp != null) {
+    val iconBitmap = bmp
+    if (iconBitmap != null) {
         Image(
-            bitmap = bmp!!,
+            bitmap = iconBitmap,
             contentDescription = null,
             modifier = Modifier
                 .size(42.dp)

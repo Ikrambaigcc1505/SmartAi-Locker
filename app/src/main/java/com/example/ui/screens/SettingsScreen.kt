@@ -32,10 +32,12 @@ import androidx.compose.material.icons.filled.Pattern
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -64,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.BuildConfig
 import com.example.config.WebsiteConfig
 import com.example.data.AccentTheme
 import com.example.data.AuthMethod
@@ -72,6 +75,8 @@ import com.example.data.SecurityConfigState
 import com.example.data.ThemeMode
 import com.example.security.BiometricAuthHelper
 import com.example.security.PanicLockSensorManager
+import com.example.security.findActivity
+import com.example.security.safeLaunch
 import com.example.ui.components.GlassCard
 import com.example.ui.components.PatternLockPad
 import com.example.ui.components.SensorMonitoringStatusBanner
@@ -83,6 +88,8 @@ import kotlinx.coroutines.launch
 fun SettingsScreen(
     config: SecurityConfigState,
     isPanicSensorMonitoring: Boolean = false,
+    isCheckingForUpdates: Boolean = false,
+    updateStatusMessage: String = "Installed: v${BuildConfig.VERSION_NAME} (Code ${BuildConfig.VERSION_CODE})",
     onBack: () -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetAccentTheme: (AccentTheme) -> Unit,
@@ -98,13 +105,14 @@ fun SettingsScreen(
     onSetPanicLockEnabled: (Boolean) -> Unit,
     onOpenAppDisguise: () -> Unit,
     onOpenPrivacyGuarantee: () -> Unit,
+    onCheckForUpdates: () -> Unit = {},
     onVerifyCurrentPin: suspend (String) -> Boolean,
     onUpdatePinAndPattern: (newPin: String, pinLength: Int, newPattern: String?) -> Unit,
     onUpdateSecurityQuestions: (String, String, String, String) -> Unit,
     onWatchRewardedUnlock: (Activity?) -> Unit
 ) {
     val context = LocalContext.current
-    val activity = context as? Activity
+    val activity = remember(context) { context.findActivity() }
     val scope = rememberCoroutineScope()
     val vaultColors = LocalVaultColors.current
     val biometricReady = remember { BiometricAuthHelper.isBiometricAvailable(context) }
@@ -284,7 +292,12 @@ fun SettingsScreen(
                             checked = config.intruderSelfieEnabled,
                             onCheckedChange = { enabled ->
                                 if (enabled && !cameraGranted) {
-                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                    cameraPermissionLauncher.safeLaunch(
+                                        context = context,
+                                        input = Manifest.permission.CAMERA,
+                                        tag = "SettingsCameraPerm",
+                                        unavailableMessage = "Unable to request Camera permission on this device."
+                                    )
                                 } else {
                                     onSetIntruderSelfieEnabled(enabled)
                                 }
@@ -335,7 +348,8 @@ fun SettingsScreen(
                         title = "Keep Unlocked During Video/Audio Playback",
                         subtitle = "Prevents auto-lock while watching encrypted media",
                         checked = config.keepUnlockedDuringPlayback,
-                        onCheckedChange = onSetKeepUnlockedDuringPlayback
+                        onCheckedChange = onSetKeepUnlockedDuringPlayback,
+                        switchTestTag = "settings_playback_lock_pause_switch"
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     SettingSwitchRow(
@@ -534,6 +548,61 @@ fun SettingsScreen(
                             Icon(Icons.Default.PlayCircle, contentDescription = null)
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Watch Rewarded Ad to Unlock Pro Themes")
+                        }
+                    }
+                }
+            }
+
+            // App Version & In-App Update Checker
+            item {
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Default.SystemUpdate,
+                            contentDescription = "App Updates",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "App Version & Updates",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = updateStatusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Button(
+                        onClick = onCheckForUpdates,
+                        enabled = !isCheckingForUpdates,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_check_updates_button")
+                    ) {
+                        if (isCheckingForUpdates) {
+                            CircularProgressIndicator(
+                                modifier = Modifier
+                                    .height(18.dp)
+                                    .width(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Checking for Updates...")
+                        } else {
+                            Icon(Icons.Default.SystemUpdate, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Check for Updates")
                         }
                     }
                 }

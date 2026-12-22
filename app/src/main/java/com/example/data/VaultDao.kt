@@ -23,6 +23,9 @@ interface VaultDao {
     @Query("SELECT * FROM vault_items WHERE id = :id LIMIT 1")
     suspend fun getItemById(id: String): VaultItemEntity?
 
+    @Query("SELECT originalName FROM vault_items WHERE category = :category AND isSoftDeleted = 0")
+    suspend fun getActiveNamesByCategory(category: String): List<String>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertItem(item: VaultItemEntity)
 

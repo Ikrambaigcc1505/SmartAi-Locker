@@ -176,7 +176,11 @@ class AppLockMonitorService : Service() {
                 )
                 putExtra(EXTRA_LOCKED_TARGET_PACKAGE, decision.targetPackage)
             }
-            startActivity(lockIntent)
+            runCatching {
+                startActivity(lockIntent)
+            }.onFailure { err ->
+                Log.w(TAG, "Unable to present lock challenge from monitor service: ${err.message}")
+            }
         }
     }
 

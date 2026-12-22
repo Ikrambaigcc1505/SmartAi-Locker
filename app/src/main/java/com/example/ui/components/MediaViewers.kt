@@ -1,18 +1,27 @@
 package com.example.ui.components
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,6 +37,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.NavigateBefore
 import androidx.compose.material.icons.automirrored.filled.NavigateNext
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FolderZip
@@ -35,11 +47,15 @@ import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -85,14 +101,26 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 @Composable
 fun VaultMediaViewerDialog(
     payload: PreviewPayload,
     backgroundAudioPlay: Boolean,
+    keepUnlockedDuringPlayback: Boolean = true,
+    onToggleKeepUnlockedDuringPlayback: (Boolean) -> Unit = {},
+    onNavigateImage: (Int) -> Unit = {},
+    onOpenDocumentExternally: (VaultItemEntity) -> Unit = {},
     onPlaybackActiveChanged: (Boolean) -> Unit,
     onClose: () -> Unit
 ) {
     if (payload is PreviewPayload.None) return
+
+    var isVideoFullscreen by remember { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onClose,
@@ -117,38 +145,47 @@ fun VaultMediaViewerDialog(
                 is PreviewPayload.Error -> payload.item.originalName
                 PreviewPayload.None -> ""
             }
+            val showPlaybackLockToggle = payload is PreviewPayload.VideoFile || payload is PreviewPayload.AudioFile
 
             Column(modifier = Modifier.fillMaxSize()) {
-                // Top Viewer Bar
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Lock,
-                        contentDescription = "Encrypted viewer",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = onClose,
-                        modifier = Modifier.testTag("viewer_close_button")
+                if (!(payload is PreviewPayload.VideoFile && isVideoFullscreen)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close viewer"
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = "Encrypted viewer",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
                         )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (showPlaybackLockToggle) {
+                            PlaybackLockPauseTogglePill(
+                                enabled = keepUnlockedDuringPlayback,
+                                onToggle = { onToggleKeepUnlockedDuringPlayback(!keepUnlockedDuringPlayback) },
+                                modifier = Modifier.padding(end = 4.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier.testTag("viewer_close_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close viewer"
+                            )
+                        }
                     }
                 }
 
@@ -171,13 +208,23 @@ fun VaultMediaViewerDialog(
                         }
 
                         is PreviewPayload.ImageBytes -> {
-                            ZoomableImageViewer(bytes = payload.bytes)
+                            ZoomableImageViewer(
+                                bytes = payload.bytes,
+                                currentIndex = payload.currentIndex,
+                                totalCount = payload.siblingImages.size,
+                                onNavigateImage = onNavigateImage
+                            )
                         }
 
                         is PreviewPayload.VideoFile -> {
                             InAppVideoPlayer(
                                 file = payload.tempFile,
-                                onPlaybackActiveChanged = onPlaybackActiveChanged
+                                isFullscreen = isVideoFullscreen,
+                                onFullscreenChange = { isVideoFullscreen = it },
+                                keepUnlockedDuringPlayback = keepUnlockedDuringPlayback,
+                                onToggleKeepUnlockedDuringPlayback = onToggleKeepUnlockedDuringPlayback,
+                                onPlaybackActiveChanged = onPlaybackActiveChanged,
+                                onClose = onClose
                             )
                         }
 
@@ -212,7 +259,9 @@ fun VaultMediaViewerDialog(
                             ArchiveSummaryViewer(
                                 item = payload.item,
                                 entries = payload.entries,
-                                summary = payload.infoSummary
+                                summary = payload.infoSummary,
+                                canOpenExternally = payload.canOpenExternally,
+                                onOpenExternally = { onOpenDocumentExternally(payload.item) }
                             )
                         }
 
@@ -233,7 +282,47 @@ fun VaultMediaViewerDialog(
 }
 
 @Composable
-private fun ZoomableImageViewer(bytes: ByteArray) {
+private fun PlaybackLockPauseTogglePill(
+    enabled: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    FilterChip(
+        selected = enabled,
+        onClick = onToggle,
+        leadingIcon = {
+            Icon(
+                imageVector = if (enabled) Icons.Default.LockOpen else Icons.Default.Lock,
+                contentDescription = "Toggle Video Playback Lock Pause",
+                modifier = Modifier.size(16.dp)
+            )
+        },
+        label = {
+            Text(
+                text = if (enabled) "Lock Pause: ON" else "Lock Pause: OFF",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+        },
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+            selectedLabelColor = MaterialTheme.colorScheme.primary,
+            selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+        ),
+        modifier = modifier
+            .defaultMinSize(minHeight = 40.dp)
+            .testTag("video_player_lock_pause_toggle")
+    )
+}
+
+@Composable
+private fun ZoomableImageViewer(
+    bytes: ByteArray,
+    currentIndex: Int,
+    totalCount: Int,
+    onNavigateImage: (Int) -> Unit
+) {
     var decodedFailed by remember(bytes) { mutableStateOf(false) }
     val bitmap by produceState<Bitmap?>(initialValue = null, key1 = bytes) {
         decodedFailed = false
@@ -255,15 +344,17 @@ private fun ZoomableImageViewer(bytes: ByteArray) {
         }
         value = decoded
     }
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offsetX by remember { mutableFloatStateOf(0f) }
-    var offsetY by remember { mutableFloatStateOf(0f) }
+    var scale by remember(bytes) { mutableFloatStateOf(1f) }
+    var offsetX by remember(bytes) { mutableFloatStateOf(0f) }
+    var offsetY by remember(bytes) { mutableFloatStateOf(0f) }
+    var swipeAccumulator by remember(bytes) { mutableFloatStateOf(0f) }
 
     if (decodedFailed) {
         Text("Unable to decode image.")
         return
     }
-    if (bitmap == null) {
+    val resolvedBitmap = bitmap
+    if (resolvedBitmap == null) {
         CircularProgressIndicator()
         return
     }
@@ -272,11 +363,44 @@ private fun ZoomableImageViewer(bytes: ByteArray) {
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(Unit) {
+            .pointerInput(bytes) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        if (scale > 1.05f) {
+                            scale = 1f
+                            offsetX = 0f
+                            offsetY = 0f
+                        } else {
+                            scale = 2.2f
+                        }
+                    }
+                )
+            }
+            .pointerInput(bytes, currentIndex, totalCount) {
+                detectHorizontalDragGestures(
+                    onDragStart = { swipeAccumulator = 0f },
+                    onHorizontalDrag = { _, dragAmount ->
+                        if (scale <= 1.05f && totalCount > 1) {
+                            swipeAccumulator += dragAmount
+                        }
+                    },
+                    onDragEnd = {
+                        if (scale <= 1.05f && totalCount > 1) {
+                            if (swipeAccumulator < -95f && currentIndex < totalCount - 1) {
+                                onNavigateImage(currentIndex + 1)
+                            } else if (swipeAccumulator > 95f && currentIndex > 0) {
+                                onNavigateImage(currentIndex - 1)
+                            }
+                        }
+                        swipeAccumulator = 0f
+                    }
+                )
+            }
+            .pointerInput(bytes) {
                 detectTransformGestures { _, pan, zoom, _ ->
                     val nextScale = (scale * zoom).coerceIn(1f, 4.5f)
                     scale = nextScale
-                    if (nextScale > 1f) {
+                    if (nextScale > 1.02f) {
                         offsetX += pan.x
                         offsetY += pan.y
                     } else {
@@ -288,7 +412,7 @@ private fun ZoomableImageViewer(bytes: ByteArray) {
         contentAlignment = Alignment.Center
     ) {
         Image(
-            bitmap = bitmap!!.asImageBitmap(),
+            bitmap = resolvedBitmap.asImageBitmap(),
             contentDescription = "Encrypted vault photo",
             contentScale = ContentScale.Fit,
             modifier = Modifier
@@ -300,29 +424,125 @@ private fun ZoomableImageViewer(bytes: ByteArray) {
                     translationY = offsetY
                 )
         )
+
+        if (totalCount > 1) {
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = Color.Black.copy(alpha = 0.65f),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 18.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    IconButton(
+                        onClick = { if (currentIndex > 0) onNavigateImage(currentIndex - 1) },
+                        enabled = currentIndex > 0,
+                        modifier = Modifier.testTag("image_prev_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.NavigateBefore,
+                            contentDescription = "Previous photo",
+                            tint = if (currentIndex > 0) Color.White else Color.Gray
+                        )
+                    }
+                    Text(
+                        text = "${currentIndex + 1} / $totalCount",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                    )
+                    IconButton(
+                        onClick = { if (currentIndex < totalCount - 1) onNavigateImage(currentIndex + 1) },
+                        enabled = currentIndex < totalCount - 1,
+                        modifier = Modifier.testTag("image_next_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.NavigateNext,
+                            contentDescription = "Next photo",
+                            tint = if (currentIndex < totalCount - 1) Color.White else Color.Gray
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
 private fun InAppVideoPlayer(
     file: File,
-    onPlaybackActiveChanged: (Boolean) -> Unit
+    isFullscreen: Boolean,
+    onFullscreenChange: (Boolean) -> Unit,
+    keepUnlockedDuringPlayback: Boolean,
+    onToggleKeepUnlockedDuringPlayback: (Boolean) -> Unit,
+    onPlaybackActiveChanged: (Boolean) -> Unit,
+    onClose: () -> Unit
 ) {
     val context = LocalContext.current
-    var isFullscreen by remember { mutableStateOf(false) }
+    val activity = remember(context) { context.findActivity() }
     var isPlaying by remember { mutableStateOf(true) }
+    var isMuted by remember { mutableStateOf(false) }
+    var showFullscreenControls by remember { mutableStateOf(true) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var positionMs by remember { mutableLongStateOf(0L) }
 
     val exoPlayer = remember(file) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
-            prepare()
-            playWhenReady = true
+        if (!file.exists()) {
+            null
+        } else {
+            runCatching {
+                ExoPlayer.Builder(context).build().apply {
+                    setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+                    prepare()
+                    playWhenReady = true
+                }
+            }.getOrNull()
+        }
+    }
+
+    if (exoPlayer == null) {
+        LaunchedEffect(file) {
+            onPlaybackActiveChanged(false)
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = "Unable to initialize video player for this file.",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Button(onClick = onClose) {
+                Text("Close")
+            }
+        }
+        return
+    }
+
+    LaunchedEffect(isFullscreen) {
+        activity?.requestedOrientation = if (isFullscreen) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
 
     DisposableEffect(exoPlayer) {
+        onPlaybackActiveChanged(true)
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -337,11 +557,15 @@ private fun InAppVideoPlayer(
         }
     }
 
+    LaunchedEffect(exoPlayer, isMuted) {
+        exoPlayer.volume = if (isMuted) 0f else 1f
+    }
+
     LaunchedEffect(exoPlayer) {
         while (true) {
             durationMs = exoPlayer.duration.coerceAtLeast(0L)
             positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-            delay(400L)
+            delay(350L)
         }
     }
 
@@ -353,7 +577,12 @@ private fun InAppVideoPlayer(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
+                .weight(1f)
+                .pointerInput(isFullscreen) {
+                    if (isFullscreen) {
+                        detectTapGestures(onTap = { showFullscreenControls = !showFullscreenControls })
+                    }
+                },
             contentAlignment = Alignment.Center
         ) {
             AndroidView(
@@ -365,70 +594,213 @@ private fun InAppVideoPlayer(
                     }
                 }
             )
-            IconButton(
-                onClick = { isFullscreen = !isFullscreen },
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(12.dp)
-                    .background(Color.Black.copy(alpha = 0.5f), CircleShape)
-            ) {
-                Icon(
-                    imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                    contentDescription = "Toggle fullscreen",
-                    tint = Color.White
-                )
+
+            // Fullscreen Top Overlay Controls
+            if (isFullscreen) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showFullscreenControls,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        PlaybackLockPauseTogglePill(
+                            enabled = keepUnlockedDuringPlayback,
+                            onToggle = { onToggleKeepUnlockedDuringPlayback(!keepUnlockedDuringPlayback) }
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            IconButton(
+                                onClick = { isMuted = !isMuted },
+                                modifier = Modifier
+                                    .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                                    .testTag("video_mute_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                                    contentDescription = if (isMuted) "Unmute video" else "Mute video",
+                                    tint = Color.White
+                                )
+                            }
+                            IconButton(
+                                onClick = { onFullscreenChange(false) },
+                                modifier = Modifier
+                                    .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                                    .testTag("video_fullscreen_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.FullscreenExit,
+                                    contentDescription = "Exit fullscreen",
+                                    tint = Color.White
+                                )
+                            }
+                            IconButton(
+                                onClick = onClose,
+                                modifier = Modifier.background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Close video",
+                                    tint = Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showFullscreenControls,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                ) {
+                    VideoTransportControls(
+                        isPlaying = isPlaying,
+                        isMuted = isMuted,
+                        isFullscreen = true,
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        onSeek = { exoPlayer.seekTo(it) },
+                        onRewind = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) },
+                        onTogglePlay = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
+                        onForward = { exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L) },
+                        onToggleMute = { isMuted = !isMuted },
+                        onToggleFullscreen = { onFullscreenChange(false) },
+                        darkOverlay = true
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(
+                        onClick = { isMuted = !isMuted },
+                        modifier = Modifier
+                            .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                            .testTag("video_mute_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = if (isMuted) "Unmute video" else "Mute video",
+                            tint = Color.White
+                        )
+                    }
+                    IconButton(
+                        onClick = { onFullscreenChange(true) },
+                        modifier = Modifier
+                            .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                            .testTag("video_fullscreen_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Fullscreen,
+                            contentDescription = "Enter landscape fullscreen",
+                            tint = Color.White
+                        )
+                    }
+                }
             }
         }
 
         if (!isFullscreen) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-            ) {
-                Slider(
-                    value = if (durationMs > 0) positionMs.toFloat() / durationMs.toFloat() else 0f,
-                    onValueChange = { fraction ->
-                        if (durationMs > 0) exoPlayer.seekTo((fraction * durationMs).toLong())
-                    }
+            VideoTransportControls(
+                isPlaying = isPlaying,
+                isMuted = isMuted,
+                isFullscreen = false,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                onSeek = { exoPlayer.seekTo(it) },
+                onRewind = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) },
+                onTogglePlay = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
+                onForward = { exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L) },
+                onToggleMute = { isMuted = !isMuted },
+                onToggleFullscreen = { onFullscreenChange(true) },
+                darkOverlay = false
+            )
+        }
+    }
+}
+
+@Composable
+private fun VideoTransportControls(
+    isPlaying: Boolean,
+    isMuted: Boolean,
+    isFullscreen: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    onSeek: (Long) -> Unit,
+    onRewind: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onForward: () -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleFullscreen: () -> Unit,
+    darkOverlay: Boolean
+) {
+    val bgColor = if (darkOverlay) Color.Black.copy(alpha = 0.72f) else MaterialTheme.colorScheme.surface
+    val textColor = if (darkOverlay) Color.White else MaterialTheme.colorScheme.onSurface
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(bgColor)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+        Slider(
+            value = if (durationMs > 0) positionMs.toFloat() / durationMs.toFloat() else 0f,
+            onValueChange = { fraction ->
+                if (durationMs > 0) onSeek((fraction * durationMs).toLong())
+            }
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(formatMillis(positionMs), style = MaterialTheme.typography.labelSmall, color = textColor)
+            Text(formatMillis(durationMs), style = MaterialTheme.typography.labelSmall, color = textColor)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onToggleMute) {
+                Icon(
+                    imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = if (isMuted) "Unmute" else "Mute",
+                    tint = textColor
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(formatMillis(positionMs), style = MaterialTheme.typography.labelSmall)
-                    Text(formatMillis(durationMs), style = MaterialTheme.typography.labelSmall)
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = {
-                        exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
-                    }) {
-                        Icon(Icons.Default.Replay10, contentDescription = "Rewind 10s")
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    FilledIconButton(
-                        onClick = {
-                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                        },
-                        modifier = Modifier.size(56.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play"
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    IconButton(onClick = {
-                        exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L)
-                    }) {
-                        Icon(Icons.Default.Forward10, contentDescription = "Forward 10s")
-                    }
-                }
+            }
+            IconButton(onClick = onRewind) {
+                Icon(Icons.Default.Replay10, contentDescription = "Rewind 10s", tint = textColor)
+            }
+            FilledIconButton(
+                onClick = onTogglePlay,
+                modifier = Modifier
+                    .size(54.dp)
+                    .testTag("video_play_pause_button")
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause" else "Play"
+                )
+            }
+            IconButton(onClick = onForward) {
+                Icon(Icons.Default.Forward10, contentDescription = "Forward 10s", tint = textColor)
+            }
+            IconButton(onClick = onToggleFullscreen) {
+                Icon(
+                    imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                    contentDescription = if (isFullscreen) "Exit fullscreen" else "Fullscreen",
+                    tint = textColor
+                )
             }
         }
     }
@@ -447,14 +819,40 @@ private fun InAppAudioPlayer(
     var positionMs by remember { mutableLongStateOf(0L) }
 
     val exoPlayer = remember(file) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
-            prepare()
-            playWhenReady = true
+        if (!file.exists()) {
+            null
+        } else {
+            runCatching {
+                ExoPlayer.Builder(context).build().apply {
+                    setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+                    prepare()
+                    playWhenReady = true
+                }
+            }.getOrNull()
         }
     }
 
+    if (exoPlayer == null) {
+        LaunchedEffect(file) {
+            onPlaybackActiveChanged(false)
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "Unable to initialize audio player for this file.",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
+        return
+    }
+
     DisposableEffect(exoPlayer) {
+        onPlaybackActiveChanged(true)
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -689,7 +1087,9 @@ private fun InAppPdfViewer(file: File) {
 private fun ArchiveSummaryViewer(
     item: VaultItemEntity,
     entries: List<String>,
-    summary: String
+    summary: String,
+    canOpenExternally: Boolean,
+    onOpenExternally: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -716,6 +1116,27 @@ private fun ArchiveSummaryViewer(
             }
             Spacer(modifier = Modifier.height(10.dp))
             Text(summary, style = MaterialTheme.typography.bodyMedium)
+            if (canOpenExternally) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Button(
+                    onClick = onOpenExternally,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("open_document_external_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Open with Document App (Temp Sandbox)")
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Decrypted temp cache is wiped automatically when you close this viewer or lock the vault.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
         if (entries.isNotEmpty()) {
             Spacer(modifier = Modifier.height(14.dp))

@@ -45,9 +45,10 @@ object MediaSourceDeleter {
                         return SourceDeleteResult.Deleted
                     }
                 } catch (e: SecurityException) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && e is RecoverableSecurityException) {
+                    val recoverableIntentSender = extractRecoverableIntentSender(e)
+                    if (recoverableIntentSender != null) {
                         return SourceDeleteResult.RequiresSystemConfirmation(
-                            intentSender = e.userAction.actionIntent.intentSender,
+                            intentSender = recoverableIntentSender,
                             mediaUri = resolvedMediaUri ?: sourceUri
                         )
                     }
@@ -68,12 +69,13 @@ object MediaSourceDeleter {
                     return SourceDeleteResult.Deleted
                 }
             } catch (e: SecurityException) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && isSupportedMediaDeleteUri(resolvedMediaUri)) {
                     return createSystemDeleteRequest(context, resolvedMediaUri)
                 }
-                if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q && e is RecoverableSecurityException) {
+                val recoverableIntentSender = extractRecoverableIntentSender(e)
+                if (recoverableIntentSender != null) {
                     return SourceDeleteResult.RequiresSystemConfirmation(
-                        intentSender = e.userAction.actionIntent.intentSender,
+                        intentSender = recoverableIntentSender,
                         mediaUri = resolvedMediaUri
                     )
                 }
@@ -82,16 +84,25 @@ object MediaSourceDeleter {
                 Log.w(TAG, "MediaStore direct delete error: ${e.message}")
             }
 
-            // On Android 11+, request explicit OS delete consent so Gallery removes the original file cleanly
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // On Android 11+, request explicit OS delete consent only for MediaStore Images/Video/Audio item URIs
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && isSupportedMediaDeleteUri(resolvedMediaUri)) {
                 return createSystemDeleteRequest(context, resolvedMediaUri)
             }
         }
 
         // 3. Last resort: try direct resolver.delete on the original URI if it belongs to a registered provider
         val authority = sourceUri.authority
-        val hasRegisteredProvider = !authority.isNullOrBlank() &&
-            context.packageManager.resolveContentProvider(authority, 0) != null
+        val hasRegisteredProvider = !authority.isNullOrBlank() && runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.resolveContentProvider(
+                    authority,
+                    android.content.pm.PackageManager.ComponentInfoFlags.of(0L)
+                ) != null
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.resolveContentProvider(authority, 0) != null
+            }
+        }.getOrDefault(false)
         if (sourceUri.scheme == "content" && hasRegisteredProvider) {
             try {
                 val rows = resolver.delete(sourceUri, null, null)
@@ -100,9 +111,10 @@ object MediaSourceDeleter {
                     return SourceDeleteResult.Deleted
                 }
             } catch (e: SecurityException) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && e is RecoverableSecurityException) {
+                val recoverableIntentSender = extractRecoverableIntentSender(e)
+                if (recoverableIntentSender != null) {
                     return SourceDeleteResult.RequiresSystemConfirmation(
-                        intentSender = e.userAction.actionIntent.intentSender,
+                        intentSender = recoverableIntentSender,
                         mediaUri = sourceUri
                     )
                 }
@@ -116,17 +128,45 @@ object MediaSourceDeleter {
         )
     }
 
+    private fun extractRecoverableIntentSender(e: SecurityException): IntentSender? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return if (e is RecoverableSecurityException) {
+            runCatching { e.userAction.actionIntent.intentSender }.getOrNull()
+        } else {
+            null
+        }
+    }
+
+    internal fun isSupportedMediaDeleteUri(uri: Uri): Boolean {
+        if (uri.authority != MediaStore.AUTHORITY) return false
+        val path = uri.path ?: return false
+        val isMediaCollection = path.contains("/images/media/") ||
+            path.contains("/video/media/") ||
+            path.contains("/audio/media/")
+        val hasNumericId = uri.lastPathSegment?.toLongOrNull() != null
+        return isMediaCollection && hasNumericId
+    }
+
     private fun createSystemDeleteRequest(context: Context, mediaUri: Uri): SourceDeleteResult {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return SourceDeleteResult.Failed("System delete confirmation requires Android 11 or higher.")
+        }
+        if (!isSupportedMediaDeleteUri(mediaUri)) {
+            return SourceDeleteResult.Failed(
+                "This file URI cannot be deleted via Gallery confirmation. Select the file from local device folders."
+            )
         }
         return try {
             val pendingIntent = MediaStore.createDeleteRequest(
                 context.contentResolver,
                 listOf(mediaUri)
             )
+            val sender: IntentSender? = runCatching { pendingIntent.intentSender }.getOrNull()
+            if (sender == null) {
+                return SourceDeleteResult.Failed("System delete confirmation dialog was unavailable.")
+            }
             SourceDeleteResult.RequiresSystemConfirmation(
-                intentSender = pendingIntent.intentSender,
+                intentSender = sender,
                 mediaUri = mediaUri
             )
         } catch (e: Exception) {

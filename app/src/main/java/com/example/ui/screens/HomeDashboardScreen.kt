@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
@@ -50,6 +51,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -116,6 +118,7 @@ fun HomeDashboardScreen(
     onOpenTrashAndBackup: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit = {},
+    onToggleKeepUnlockedDuringPlayback: (Boolean) -> Unit = {},
     onLockNow: () -> Unit
 ) {
     val context = LocalContext.current
@@ -522,6 +525,68 @@ fun HomeDashboardScreen(
                                 .defaultMinSize(minHeight = 48.dp)
                                 .testTag("chip_settings")
                         )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (config.keepUnlockedDuringPlayback) {
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.10f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (config.keepUnlockedDuringPlayback) {
+                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.30f)
+                            } else {
+                                vaultColors.glassBorder.copy(alpha = 0.5f)
+                            }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayCircle,
+                                contentDescription = "Video Playback Lock Pause",
+                                tint = if (config.keepUnlockedDuringPlayback) {
+                                    MaterialTheme.colorScheme.secondary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Video Playback Lock Pause: ${if (config.keepUnlockedDuringPlayback) "ON" else "OFF"}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (config.keepUnlockedDuringPlayback) {
+                                        "Pauses auto-lock during vault video/doc viewing"
+                                    } else {
+                                        "Strict auto-lock active immediately"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Switch(
+                                checked = config.keepUnlockedDuringPlayback,
+                                onCheckedChange = onToggleKeepUnlockedDuringPlayback,
+                                modifier = Modifier.testTag("dashboard_playback_lock_pause_switch")
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(10.dp))
                     Surface(

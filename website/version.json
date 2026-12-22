@@ -1,0 +1,9 @@
+{
+  "latestVersionCode": 1,
+  "latestVersionName": "1.0.0",
+  "apkUrl": "",
+  "storeUrl": "https://play.google.com/store/apps/details?id=com.aistudio.smartailocker.kxmpzq",
+  "forceUpdate": false,
+  "releaseNotes": "Initial production release of SmartAi Locker with AES-256-GCM encrypted vault, App Locker, Intruder Selfie, and Panic Gesture lock.",
+  "sha256": ""
+}

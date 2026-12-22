@@ -54,6 +54,7 @@ import com.example.data.AuthMethod
 import com.example.data.DisguiseMode
 import com.example.data.SecurityConfigState
 import com.example.security.BiometricAuthHelper
+import com.example.security.findFragmentActivity
 import com.example.ui.components.FakeCrashOverlay
 import com.example.ui.components.PatternLockPad
 import com.example.ui.components.PinEntryPad
@@ -77,7 +78,7 @@ fun LockScreen(
     onOpenPrivacyPolicy: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val activity = context as? FragmentActivity
+    val activity = remember(context) { context.findFragmentActivity() }
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
@@ -131,6 +132,7 @@ fun LockScreen(
 
     fun launchBiometricPrompt() {
         val host = activity ?: return
+        if (host.isFinishing || host.isDestroyed) return
         BiometricAuthHelper.authenticate(
             activity = host,
             onSuccess = onBiometricUnlock,
@@ -310,7 +312,7 @@ fun LockScreen(
             canUseBiometric = canUseBiometric,
             onRequestBiometricRecovery = { onVerified ->
                 val host = activity
-                if (host != null) {
+                if (host != null && !host.isFinishing && !host.isDestroyed) {
                     BiometricAuthHelper.authenticate(
                         activity = host,
                         title = "Biometric PIN Recovery",

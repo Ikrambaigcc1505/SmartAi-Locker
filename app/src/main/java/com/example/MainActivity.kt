@@ -3,7 +3,10 @@ package com.example
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import android.view.WindowManager
+import android.widget.Toast
+import androidx.core.content.FileProvider
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -55,7 +58,9 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.withResumed
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -71,6 +76,9 @@ import com.example.security.PanicGestureBroadcastReceiver
 import com.example.security.PanicLockEventBus
 import com.example.security.PanicLockSensorService
 import com.example.security.PanicTriggerReason
+import com.example.security.showToastSafe
+import com.example.security.startActivitySafely
+import com.example.ui.components.UpdatePromptDialog
 import com.example.ui.components.VaultMediaViewerDialog
 import com.example.ui.navigation.VaultRoute
 import com.example.ui.screens.AppDisguiseScreen
@@ -143,6 +151,57 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
+            // Directly launch target app from App Locker (unlocked directly or after passing lock screen auth)
+            LaunchedEffect(Unit) {
+                viewModel.launchExternalAppEvent.collect { pkg ->
+                    val launchIntent = runCatching {
+                        packageManager.getLaunchIntentForPackage(pkg)
+                    }.getOrNull()
+                    if (launchIntent != null) {
+                        this@MainActivity.startActivitySafely(
+                            intent = launchIntent,
+                            tag = "MainActivity",
+                            errorMessage = "Unable to open selected app."
+                        )
+                    } else {
+                        this@MainActivity.showToastSafe("Unable to open selected app.")
+                    }
+                }
+            }
+
+            // Secure temporary FileProvider handoff for Office / binary documents inside encrypted vault
+            LaunchedEffect(Unit) {
+                viewModel.openExternalDocumentEvent.collect { (tempFile, mimeType) ->
+                    runCatching {
+                        require(tempFile.exists()) { "Temporary preview file missing" }
+                        val contentUri = FileProvider.getUriForFile(
+                            this@MainActivity,
+                            "$packageName.fileprovider",
+                            tempFile
+                        )
+                        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(contentUri, mimeType.ifBlank { "*/*" })
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        val chooser = Intent.createChooser(viewIntent, "Open encrypted preview with")
+                        if (!this@MainActivity.startActivitySafely(
+                                intent = chooser,
+                                tag = "MainActivity",
+                                errorMessage = "No installed app can open this document format. Tap Unhide to restore it to Documents/SmartAiLocker."
+                            )
+                        ) {
+                            Log.w("MainActivity", "Document chooser launch returned false for $mimeType")
+                        }
+                    }.onFailure { err ->
+                        Log.w("MainActivity", "Document handoff failed: ${err.message}", err)
+                        this@MainActivity.showToastSafe(
+                            "No installed app can open this document format. Tap Unhide to restore it to Documents/SmartAiLocker.",
+                            Toast.LENGTH_LONG
+                        )
+                    }
+                }
+            }
+
             // Package-scoped BroadcastReceiver for immediate session clearing on panic gesture
             DisposableEffect(config.panicLockEnabled) {
                 if (!config.panicLockEnabled) {
@@ -170,8 +229,9 @@ class MainActivity : FragmentActivity() {
                         Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
                         Lifecycle.Event.ON_START -> {
                             val wasUnlocked = viewModel.lockPhase.value == AppLockPhase.UNLOCKED
+                            val suppressAd = viewModel.shouldSuppressAppOpenAd()
                             viewModel.onAppForegrounded()
-                            if (wasUnlocked && viewModel.lockPhase.value == AppLockPhase.UNLOCKED) {
+                            if (wasUnlocked && !suppressAd && viewModel.lockPhase.value == AppLockPhase.UNLOCKED) {
                                 adManager.showAppOpenIfAvailable(this@MainActivity)
                             }
                         }
@@ -265,6 +325,12 @@ private fun SmartAiAppRoot(
     val pendingDeleteConfirmation by viewModel.pendingDeleteConfirmation.collectAsStateWithLifecycle()
     val isPanicSensorMonitoring by viewModel.isPanicSensorMonitoring.collectAsStateWithLifecycle()
     val statusToast by viewModel.statusToast.collectAsStateWithLifecycle()
+    val availableUpdateManifest by viewModel.availableUpdateManifest.collectAsStateWithLifecycle()
+    val isUpdateDialogVisible by viewModel.isUpdateDialogVisible.collectAsStateWithLifecycle()
+    val isCheckingForUpdates by viewModel.isCheckingForUpdates.collectAsStateWithLifecycle()
+    val updateStatusMessage by viewModel.updateStatusMessage.collectAsStateWithLifecycle()
+    val updateDownloadState by viewModel.updateDownloadState.collectAsStateWithLifecycle()
+    val lockedTargetAppName by viewModel.lockedTargetAppLabel.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -276,11 +342,21 @@ private fun SmartAiAppRoot(
         viewModel.onSystemDeleteConfirmationResult(result.resultCode == Activity.RESULT_OK)
     }
 
-    LaunchedEffect(pendingDeleteConfirmation) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(pendingDeleteConfirmation, lifecycleOwner) {
         val pending = pendingDeleteConfirmation ?: return@LaunchedEffect
         runCatching {
-            systemDeleteLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
-        }.onFailure {
+            lifecycleOwner.lifecycle.withResumed {
+                if (hostActivity.isFinishing || hostActivity.isDestroyed) {
+                    viewModel.onSystemDeleteConfirmationResult(approved = false)
+                } else {
+                    systemDeleteLauncher.launch(
+                        IntentSenderRequest.Builder(pending.intentSender).build()
+                    )
+                }
+            }
+        }.onFailure { err ->
+            Log.w("MainActivity", "System delete confirmation launch failed: ${err.message}", err)
             viewModel.onSystemDeleteConfirmationResult(approved = false)
         }
     }
@@ -330,7 +406,6 @@ private fun SmartAiAppRoot(
             }
 
             AppLockPhase.LOCKED -> {
-                val lockedTargetAppName by viewModel.lockedTargetAppLabel.collectAsStateWithLifecycle()
                 LockScreen(
                     config = config,
                     failedAttempts = failedAttempts,
@@ -492,6 +567,9 @@ private fun SmartAiAppRoot(
                                             onOpenPrivacyPolicy = {
                                                 navController.navigate(VaultRoute.PrivacyGuarantee)
                                             },
+                                            onToggleKeepUnlockedDuringPlayback = {
+                                                viewModel.setKeepUnlockedDuringPlayback(it)
+                                            },
                                             onLockNow = { viewModel.lockVaultNow() }
                                         )
                                     }
@@ -519,6 +597,10 @@ private fun SmartAiAppRoot(
                                             },
                                             onOpenItem = { item -> viewModel.openVaultItem(item) },
                                             onUnhideItem = { item -> viewModel.unhideItem(item) },
+                                            onUnhideItems = { items -> viewModel.unhideItems(items) },
+                                            onSystemPickerStateChanged = { active ->
+                                                viewModel.setSystemPickerActive(active)
+                                            },
                                             onSoftDeleteItem = { item -> viewModel.softDeleteItem(item) },
                                             onPermanentDeleteItem = { item -> viewModel.permanentDeleteItem(item) }
                                         )
@@ -534,11 +616,17 @@ private fun SmartAiAppRoot(
                                             onToggleAppLock = { app, locked ->
                                                 viewModel.toggleAppLock(app, locked)
                                             },
+                                            onLaunchApp = { app ->
+                                                viewModel.launchAppFromLocker(app)
+                                            },
                                             onToggleSettingsLock = { locked ->
                                                 viewModel.toggleConnectivityLock(settingsApp = locked)
                                             },
                                             onToggleNotificationLock = { locked ->
                                                 viewModel.toggleConnectivityLock(notificationPanel = locked)
+                                            },
+                                            onToggleKeepUnlockedDuringPlayback = { enabled ->
+                                                viewModel.setKeepUnlockedDuringPlayback(enabled)
                                             }
                                         )
                                     }
@@ -616,6 +704,8 @@ private fun SmartAiAppRoot(
                                         SettingsScreen(
                                             config = config,
                                             isPanicSensorMonitoring = isPanicSensorMonitoring,
+                                            isCheckingForUpdates = isCheckingForUpdates,
+                                            updateStatusMessage = updateStatusMessage,
                                             onBack = { navController.popBackStack() },
                                             onSetThemeMode = { viewModel.setThemeMode(it) },
                                             onSetAccentTheme = { viewModel.setAccentTheme(it) },
@@ -640,6 +730,9 @@ private fun SmartAiAppRoot(
                                             },
                                             onOpenPrivacyGuarantee = {
                                                 navController.navigate(VaultRoute.PrivacyGuarantee)
+                                            },
+                                            onCheckForUpdates = {
+                                                viewModel.checkForUpdates(userInitiated = true)
                                             },
                                             onVerifyCurrentPin = { pin ->
                                                 viewModel.verifyMasterPinDirect(pin)
@@ -682,11 +775,32 @@ private fun SmartAiAppRoot(
                     VaultMediaViewerDialog(
                         payload = previewPayload,
                         backgroundAudioPlay = config.backgroundAudioPlay,
+                        keepUnlockedDuringPlayback = config.keepUnlockedDuringPlayback,
+                        onToggleKeepUnlockedDuringPlayback = { viewModel.setKeepUnlockedDuringPlayback(it) },
+                        onNavigateImage = { idx -> viewModel.navigateImagePreview(idx) },
+                        onOpenDocumentExternally = { item -> viewModel.openExternalDocumentFromPreview(item) },
                         onPlaybackActiveChanged = { viewModel.setMediaPlaying(it) },
                         onClose = { viewModel.closePreview() }
                     )
                 }
             }
         }
+    }
+
+    val activeManifest = availableUpdateManifest
+    if (isUpdateDialogVisible &&
+        activeManifest != null &&
+        (lockPhase == AppLockPhase.UNLOCKED || (activeManifest.forceUpdate && lockedTargetAppName == null && lockPhase != AppLockPhase.SPLASH))
+    ) {
+        UpdatePromptDialog(
+            manifest = activeManifest,
+            downloadState = updateDownloadState,
+            onUpdateNow = { viewModel.performPrimaryUpdateAction(hostActivity) },
+            onDownloadDirectApk = { viewModel.startApkDownloadAndInstall(hostActivity) },
+            onOpenUnknownSourcesSettings = { viewModel.openUnknownSourcesSettings(hostActivity) },
+            onRetryInstall = { viewModel.retryInstallDownloadedApk(hostActivity) },
+            onOpenInBrowserFallback = { viewModel.openUpdateInBrowserFallback(hostActivity) },
+            onDismiss = { viewModel.dismissUpdateDialog() }
+        )
     }
 }

@@ -2,6 +2,7 @@ package com.example.security
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import com.example.MainActivity
 import com.example.data.SecurityPreferences
@@ -50,7 +51,11 @@ class AppLockAccessibilityService : AccessibilityService() {
                     )
                     putExtra(AppLockMonitorService.EXTRA_LOCKED_TARGET_PACKAGE, decision.targetPackage)
                 }
-                startActivity(lockIntent)
+                runCatching {
+                    startActivity(lockIntent)
+                }.onFailure { err ->
+                    Log.w("AppLockAccessibility", "Unable to launch lock screen: ${err.message}")
+                }
             }
         }
     }

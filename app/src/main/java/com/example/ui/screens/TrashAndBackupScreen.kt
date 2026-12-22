@@ -41,12 +41,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.VaultItemEntity
+import com.example.security.safeLaunch
 import com.example.ui.components.GlassCard
 import com.example.ui.components.formatFileSize
 import com.example.ui.components.formatTimestamp
@@ -61,6 +63,7 @@ fun TrashAndBackupScreen(
     onRestoreFromTrash: (VaultItemEntity) -> Unit,
     onPermanentDelete: (VaultItemEntity) -> Unit
 ) {
+    val context = LocalContext.current
     var showExportDialog by remember { mutableStateOf(false) }
     var pendingCustomExportUri by remember { mutableStateOf<Uri?>(null) }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
@@ -138,7 +141,14 @@ fun TrashAndBackupScreen(
                             Text("Save to Downloads")
                         }
                         OutlinedButton(
-                            onClick = { openBackupDocLauncher.launch(arrayOf("*/*")) },
+                            onClick = {
+                                openBackupDocLauncher.safeLaunch(
+                                    context = context,
+                                    input = arrayOf("*/*"),
+                                    tag = "TrashAndBackupImport",
+                                    unavailableMessage = "No document picker available to import .smartvault backup."
+                                )
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("import_backup_button")
@@ -151,7 +161,12 @@ fun TrashAndBackupScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     TextButton(
                         onClick = {
-                            createBackupDocLauncher.launch("SmartAI_Backup.smartvault")
+                            createBackupDocLauncher.safeLaunch(
+                                context = context,
+                                input = "SmartAI_Backup.smartvault",
+                                tag = "TrashAndBackupExport",
+                                unavailableMessage = "No folder chooser available on this device."
+                            )
                         }
                     ) {
                         Text("Or choose custom SD / folder location...")

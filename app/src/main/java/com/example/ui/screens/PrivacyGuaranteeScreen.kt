@@ -56,6 +56,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ads.AdManager
 import com.example.config.WebsiteConfig
+import com.example.security.findActivity
+import com.example.security.showToastSafe
 import com.example.ui.components.GlassCard
 import com.example.ui.theme.LocalVaultColors
 
@@ -79,7 +81,7 @@ fun PrivacyGuaranteeScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val activity = context as? Activity
+    val activity = remember(context) { context.findActivity() }
     val vaultColors = LocalVaultColors.current
     var consentStatus by remember { mutableStateOf(adManager.consentReadyStatus) }
 
@@ -162,14 +164,19 @@ fun PrivacyGuaranteeScreen(
                     ) {
                         OutlinedButton(
                             onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(
-                                    ClipData.newPlainText(
-                                        "SmartAi Locker Privacy Policy URL",
-                                        WebsiteConfig.PRIVACY_POLICY_URL
+                                val copied = runCatching {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(
+                                        ClipData.newPlainText(
+                                            "SmartAi Locker Privacy Policy URL",
+                                            WebsiteConfig.PRIVACY_POLICY_URL
+                                        )
                                     )
+                                    cm != null
+                                }.getOrDefault(false)
+                                context.showToastSafe(
+                                    if (copied) "Privacy Policy URL copied" else "Unable to copy URL to clipboard"
                                 )
-                                Toast.makeText(context, "Privacy Policy URL copied", Toast.LENGTH_SHORT).show()
                             },
                             modifier = Modifier
                                 .weight(1f)

@@ -41,6 +41,15 @@ object AppLockEngine {
     @Volatile
     private var lastPromptAtMs: Long = 0L
 
+    @Volatile
+    private var temporaryGuardSuppressed: Boolean = false
+
+    fun setTemporaryGuardSuppression(suppressed: Boolean) {
+        temporaryGuardSuppressed = suppressed
+    }
+
+    fun isTemporaryGuardSuppressed(): Boolean = temporaryGuardSuppressed
+
     fun markPackageTemporarilyUnlocked(
         packageName: String,
         nowMs: Long = System.currentTimeMillis()
@@ -89,6 +98,7 @@ object AppLockEngine {
         unlockedSessions.clear()
         lastPromptPackage = null
         lastPromptAtMs = 0L
+        temporaryGuardSuppressed = false
     }
 
     fun resetPromptCooldown() {
@@ -119,6 +129,12 @@ object AppLockEngine {
 
         // SmartAi Locker itself is never intercepted as an external locked app.
         if (foregroundPackage == ownPackageName) {
+            return EnforcementDecision.Allow
+        }
+
+        // Do not challenge transient system pickers, MediaStore delete confirmations,
+        // or FileProvider external document viewers initiated inside an unlocked vault session.
+        if (temporaryGuardSuppressed) {
             return EnforcementDecision.Allow
         }
 

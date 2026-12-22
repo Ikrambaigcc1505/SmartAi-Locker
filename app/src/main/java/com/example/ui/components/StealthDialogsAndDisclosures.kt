@@ -33,10 +33,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.security.showToastSafe
 
 data class PermissionDisclosureSpec(
     val id: String,
@@ -53,6 +55,7 @@ fun PermissionDisclosureBottomSheet(
     spec: PermissionDisclosureSpec,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -127,7 +130,9 @@ fun PermissionDisclosureBottomSheet(
                 Button(
                     onClick = {
                         onDismiss()
-                        spec.onConfirm()
+                        runCatching { spec.onConfirm() }.onFailure {
+                            context.showToastSafe("Unable to open system settings on this device.")
+                        }
                     },
                     modifier = Modifier
                         .weight(1.3f)

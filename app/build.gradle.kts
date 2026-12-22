@@ -12,11 +12,30 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
+    val resolvePropOrEnv: (String, String?) -> String? = { propKey, envKey ->
+      (project.findProperty(propKey) as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: envKey?.let { System.getenv(it) }?.trim()?.takeIf { it.isNotEmpty() }
+    }
+    val resolvedVersionCode = (
+      resolvePropOrEnv("APP_VERSION_CODE", "APP_VERSION_CODE")
+        ?: resolvePropOrEnv("VERSION_CODE", "VERSION_CODE")
+      )?.toIntOrNull()?.takeIf { it > 0 } ?: 1
+    val resolvedVersionName = (
+      resolvePropOrEnv("APP_VERSION_NAME", "APP_VERSION_NAME")
+        ?: resolvePropOrEnv("VERSION_NAME", "VERSION_NAME")
+      ) ?: "1.0.0"
+    val resolvedUpdateManifestUrl = (
+      resolvePropOrEnv("UPDATE_MANIFEST_URL", "UPDATE_MANIFEST_URL")
+        ?: "https://ikrambaigcc1505.github.io/SmartAi-Locker/version.json"
+      ).replace("\"", "\\\"")
+
     applicationId = "com.aistudio.smartailocker.kxmpzq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = resolvedVersionCode
+    versionName = resolvedVersionName
+
+    buildConfigField("String", "UPDATE_MANIFEST_URL", "\"$resolvedUpdateManifestUrl\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

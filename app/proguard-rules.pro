@@ -6,9 +6,12 @@
 # Keep our app's Application, Receivers, Services, Activities, Disguise Aliases, and Ad Manager
 -keep class com.example.SmartAiApplication { *; }
 -keep class com.example.MainActivity { *; }
+-keep class com.example.config.** { *; }
+-keep class com.example.update.** { *; }
 -keep class com.example.viewmodel.** { *; }
 -keep class com.example.security.** { *; }
 -keep class com.example.ads.** { *; }
+-keep class androidx.core.content.FileProvider { *; }
 -dontwarn androidx.datastore.**
 -dontwarn java.lang.invoke.StringConcatFactory
 
@@ -35,13 +38,30 @@
 -keepclasseswithmembers class com.example.ui.navigation.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep,includedescriptorclasses class com.example.update.**$$serializer { *; }
+-keepclassmembers class com.example.update.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.example.update.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 
 # Room Database
--keep class * extends androidx.room.RoomDatabase
--keep @androidx.room.Entity class *
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep class * extends androidx.room.migration.Migration { *; }
+-keep @androidx.room.Dao interface * { *; }
+-keep @androidx.room.Entity class * { *; }
+-keep class com.example.data.*_Impl { *; }
 -dontwarn androidx.room.paging.**
 
-# Jetpack Compose & Lifecycle
+# Enums used in Room string mapping & Navigation routes (R8 Full Mode)
+-keepclassmembers enum com.example.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+
+# Jetpack Compose, Activity Result Contracts & Lifecycle
+-keep class androidx.activity.result.contract.ActivityResultContracts$* { *; }
 -keepclassmembers class * extends androidx.lifecycle.ViewModel {
     <init>(...);
 }

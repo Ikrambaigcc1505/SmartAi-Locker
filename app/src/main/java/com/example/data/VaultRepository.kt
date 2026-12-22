@@ -9,6 +9,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.StatFs
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
@@ -63,7 +64,7 @@ class VaultRepository(
     private val streamCacheDir: File
         get() = File(context.cacheDir, "vault_stream").apply { mkdirs() }
 
-    private val thumbnailCache = LruCache<String, Bitmap>(64)
+    private val thumbnailCache = LruCache<String, Bitmap>(96)
 
     private val backupJson = Json {
         ignoreUnknownKeys = true
@@ -101,23 +102,39 @@ class VaultRepository(
         var thumbFile: File? = null
 
         try {
-            var displayName = "vault_${System.currentTimeMillis()}"
+            val fallbackName = "vault_${System.currentTimeMillis()}"
+            var displayName = fallbackName
             var reportedSize = 0L
-            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (nameIdx >= 0) {
-                        displayName = cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: displayName
-                    }
-                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
-                        reportedSize = cursor.getLong(sizeIdx).coerceAtLeast(0L)
+            runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                            displayName = sanitizeDisplayName(cursor.getString(nameIdx), fallbackName)
+                        }
+                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                            reportedSize = cursor.getLong(sizeIdx).coerceAtLeast(0L)
+                        }
                     }
                 }
             }
 
-            val mimeType = context.contentResolver.getType(uri)
+            val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+                ?.takeIf { it.isNotBlank() }
                 ?: SmartAiClassifier.guessMimeFromName(displayName)
+
+            if (reportedSize > 0L && !hasSufficientSpace(encryptedVaultDir, reportedSize)) {
+                return@withContext VaultImportOutcome.Failed(
+                    "Insufficient device storage available to encrypt and hide $displayName."
+                )
+            }
 
             val id = UUID.randomUUID().toString()
             val encFileName = "$id.enc"
@@ -127,7 +144,7 @@ class VaultRepository(
 
             var snippet: String? = null
             val streamedSize = context.contentResolver.openInputStream(uri)?.use { rawIn ->
-                val bis = BufferedInputStream(rawIn, 256 * 1024)
+                val bis = BufferedInputStream(rawIn, IO_BUFFER_BYTES)
                 if (mimeType.startsWith("text/") || mimeType == "application/pdf") {
                     bis.mark(4096)
                     val probe = ByteArray(4096)
@@ -165,11 +182,8 @@ class VaultRepository(
             )
             val resolvedCategory = targetCategory ?: aiResult.recommendedCategory
 
-            // Deduplicate duplicate filenames in the same category cleanly
-            val existingNames = dao.getAllItemsOnce()
-                .filter { !it.isSoftDeleted && it.category == resolvedCategory.name }
-                .map { it.originalName }
-                .toSet()
+            // Deduplicate duplicate filenames in the same category cleanly without loading all rows
+            val existingNames = dao.getActiveNamesByCategory(resolvedCategory.name).toSet()
             val uniqueDisplayName = deduplicateFileName(displayName, existingNames)
 
             // Generate encrypted 256px preview thumbnail off-UI-thread for fast list rendering
@@ -180,10 +194,10 @@ class VaultRepository(
             }
 
             val folderHint = when (resolvedCategory) {
-                VaultCategory.PHOTOS -> "Pictures/SmartAI"
-                VaultCategory.VIDEOS -> "Movies/SmartAI"
-                VaultCategory.AUDIO -> "Music/SmartAI"
-                VaultCategory.DOCUMENTS -> "Downloads/SmartAI"
+                VaultCategory.PHOTOS -> "${Environment.DIRECTORY_PICTURES}/$RESTORE_SUBFOLDER"
+                VaultCategory.VIDEOS -> "${Environment.DIRECTORY_MOVIES}/$RESTORE_SUBFOLDER"
+                VaultCategory.AUDIO -> "${Environment.DIRECTORY_MUSIC}/$RESTORE_SUBFOLDER"
+                VaultCategory.DOCUMENTS -> "${Environment.DIRECTORY_DOCUMENTS}/$RESTORE_SUBFOLDER"
             }
 
             val entity = VaultItemEntity(
@@ -246,15 +260,19 @@ class VaultRepository(
         val rawBitmap: Bitmap? = when (category) {
             VaultCategory.PHOTOS -> {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                context.contentResolver.openInputStream(uri)?.use {
-                    BitmapFactory.decodeStream(it, null, bounds)
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, bounds)
+                    }
                 }
                 if (bounds.outWidth > 0 && bounds.outHeight > 0) {
                     val sample = calculateInSampleSize(bounds.outWidth, bounds.outHeight, 256, 256)
                     val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                    context.contentResolver.openInputStream(uri)?.use {
-                        BitmapFactory.decodeStream(it, null, opts)
-                    }
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use {
+                            BitmapFactory.decodeStream(it, null, opts)
+                        }
+                    }.getOrNull()
                 } else null
             }
             VaultCategory.VIDEOS -> {
@@ -324,11 +342,16 @@ class VaultRepository(
     ): File = withContext(Dispatchers.IO) {
         val encFile = File(encryptedVaultDir, item.encryptedFileName)
         require(encFile.exists()) { "Encrypted vault payload is missing." }
+        if (item.sizeBytes > 0L && !hasSufficientSpace(streamCacheDir, item.sizeBytes)) {
+            error("Insufficient temporary storage space to decrypt ${item.originalName}.")
+        }
         val ext = item.originalName.substringAfterLast('.', "tmp")
+            .replace(Regex("[^A-Za-z0-9]"), "")
+            .ifBlank { "tmp" }
         val tempFile = File(streamCacheDir, "${item.id}.$ext")
         try {
             FileOutputStream(tempFile).use { fos ->
-                BufferedOutputStream(fos, 256 * 1024).use { bos ->
+                BufferedOutputStream(fos, IO_BUFFER_BYTES).use { bos ->
                     VaultCryptoManager.decryptFileToStream(
                         sourceFile = encFile,
                         outputStream = bos,
@@ -357,6 +380,9 @@ class VaultRepository(
             runCatching {
                 val encFile = File(encryptedVaultDir, item.encryptedFileName)
                 require(encFile.exists()) { "Encrypted vault payload is missing." }
+                if (item.sizeBytes > 0L && !hasSufficientSpace(context.filesDir, item.sizeBytes)) {
+                    error("Insufficient storage space to restore ${item.originalName}.")
+                }
 
                 val category = VaultCategory.entries.firstOrNull { it.name == item.category }
                     ?: VaultCategory.DOCUMENTS
@@ -392,22 +418,22 @@ class VaultRepository(
             VaultCategory.PHOTOS -> Triple(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 Environment.DIRECTORY_PICTURES,
-                "${Environment.DIRECTORY_PICTURES}/SmartAI"
+                "${Environment.DIRECTORY_PICTURES}/$RESTORE_SUBFOLDER"
             )
             VaultCategory.VIDEOS -> Triple(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                 Environment.DIRECTORY_MOVIES,
-                "${Environment.DIRECTORY_MOVIES}/SmartAI"
+                "${Environment.DIRECTORY_MOVIES}/$RESTORE_SUBFOLDER"
             )
             VaultCategory.AUDIO -> Triple(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                 Environment.DIRECTORY_MUSIC,
-                "${Environment.DIRECTORY_MUSIC}/SmartAI"
+                "${Environment.DIRECTORY_MUSIC}/$RESTORE_SUBFOLDER"
             )
             VaultCategory.DOCUMENTS -> Triple(
-                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                Environment.DIRECTORY_DOWNLOADS,
-                "${Environment.DIRECTORY_DOWNLOADS}/SmartAI"
+                MediaStore.Files.getContentUri("external"),
+                Environment.DIRECTORY_DOCUMENTS,
+                "${Environment.DIRECTORY_DOCUMENTS}/$RESTORE_SUBFOLDER"
             )
         }
 
@@ -424,7 +450,7 @@ class VaultRepository(
                     ?: error("MediaStore primary collection returned null")
                 try {
                     resolver.openOutputStream(targetUri)?.use { out ->
-                        BufferedOutputStream(out, 256 * 1024).use { bos ->
+                        BufferedOutputStream(out, IO_BUFFER_BYTES).use { bos ->
                             streamWriter(bos)
                         }
                     } ?: error("Could not open MediaStore output stream.")
@@ -440,8 +466,8 @@ class VaultRepository(
             }
             if (primaryAttempt.isSuccess) return primaryAttempt.getOrThrow()
 
-            // Fallback to MediaStore.Downloads / SmartAI if category MIME mismatched MediaStore validation
-            val downloadsFallback = "${Environment.DIRECTORY_DOWNLOADS}/SmartAI"
+            // Fallback to MediaStore.Downloads / SmartAiLocker if category MIME mismatched MediaStore validation
+            val downloadsFallback = "${Environment.DIRECTORY_DOWNLOADS}/$RESTORE_SUBFOLDER"
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
                 put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
@@ -452,7 +478,7 @@ class VaultRepository(
                 ?: error("Could not restore file to device storage.")
             try {
                 resolver.openOutputStream(fallbackUri)?.use { out ->
-                    BufferedOutputStream(out, 256 * 1024).use { bos ->
+                    BufferedOutputStream(out, IO_BUFFER_BYTES).use { bos ->
                         streamWriter(bos)
                     }
                 } ?: error("Could not write restored file stream.")
@@ -468,13 +494,13 @@ class VaultRepository(
         } else {
             @Suppress("DEPRECATION")
             val baseDir = Environment.getExternalStoragePublicDirectory(publicDirType)
-            val outDir = File(baseDir, "SmartAI").apply { mkdirs() }
+            val outDir = File(baseDir, RESTORE_SUBFOLDER).apply { mkdirs() }
             val existing = outDir.list()?.toSet() ?: emptySet()
             val uniqueName = deduplicateFileName(displayName, existing)
             val outFile = File(outDir, uniqueName)
             try {
                 FileOutputStream(outFile).use { fos ->
-                    BufferedOutputStream(fos, 256 * 1024).use { bos ->
+                    BufferedOutputStream(fos, IO_BUFFER_BYTES).use { bos ->
                         streamWriter(bos)
                     }
                 }
@@ -483,8 +509,18 @@ class VaultRepository(
                 VaultCryptoManager.secureDeleteFile(outFile)
                 throw t
             }
-            return "$publicDirType/SmartAI"
+            return "$publicDirType/$RESTORE_SUBFOLDER"
         }
+    }
+
+    private fun hasSufficientSpace(directory: File, neededBytes: Long): Boolean {
+        val statResult = runCatching {
+            directory.mkdirs()
+            StatFs(directory.absolutePath).availableBytes
+        }
+        val available = statResult.getOrNull() ?: return true
+        if (available <= 0L) return true
+        return available >= neededBytes + LOW_STORAGE_SAFETY_MARGIN_BYTES
     }
 
     suspend fun softDeleteItem(id: String) = withContext(Dispatchers.IO) {
@@ -826,6 +862,23 @@ class VaultRepository(
     }
 
     companion object {
+        const val RESTORE_SUBFOLDER = "SmartAiLocker"
+        private const val IO_BUFFER_BYTES = 256 * 1024
+        private const val LOW_STORAGE_SAFETY_MARGIN_BYTES = 4L * 1024L * 1024L
+
+        internal fun sanitizeDisplayName(rawName: String?, fallback: String): String {
+            if (rawName.isNullOrBlank()) return fallback
+            val stripped = rawName
+                .substringAfterLast('/')
+                .substringAfterLast('\\')
+                .replace(Regex("[<>:\"|?*\\u0000-\\u001F]"), "_")
+                .trim()
+                .trim('.')
+            return stripped
+                .take(180)
+                .ifBlank { fallback }
+        }
+
         internal fun deduplicateFileName(desiredName: String, existingNames: Set<String>): String {
             if (desiredName !in existingNames) return desiredName
             val dotIdx = desiredName.lastIndexOf('.')

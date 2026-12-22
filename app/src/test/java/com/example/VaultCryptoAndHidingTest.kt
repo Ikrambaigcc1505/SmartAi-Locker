@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.SmartAiClassifier
 import com.example.data.VaultRepository
 import com.example.security.MediaSourceDeleter
 import com.example.security.VaultCryptoManager
@@ -125,5 +126,91 @@ class VaultCryptoAndHidingTest {
             "Expected Failed result on unwritable provider, got $result",
             result is MediaSourceDeleter.SourceDeleteResult.Failed
         )
+    }
+
+    @Test
+    fun restoreSubfolderMatchesSmartAiLockerStandardAndStreamCacheWipesCleanly() {
+        assertEquals("SmartAiLocker", VaultRepository.RESTORE_SUBFOLDER)
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val streamDir = File(context.cacheDir, "vault_stream").apply { mkdirs() }
+        val tempPreview = File(streamDir, "preview_doc.pdf").apply {
+            writeBytes(ByteArray(2048) { 0x33 })
+        }
+        assertTrue(tempPreview.exists())
+        VaultCryptoManager.secureDeleteFile(tempPreview)
+        assertFalse("Temp preview file must be securely wiped on close", tempPreview.exists())
+    }
+
+    @Test
+    fun sanitizeDisplayNameStripsPathSeparatorsAndIllegalChars() {
+        assertEquals(
+            "secret_id.jpg",
+            VaultRepository.sanitizeDisplayName("../../dcim/secret:id.jpg", "fallback")
+        )
+        assertEquals(
+            "photo_1.png",
+            VaultRepository.sanitizeDisplayName("folder\\photo?1.png", "fallback")
+        )
+        assertEquals(
+            "fallback",
+            VaultRepository.sanitizeDisplayName(".../..", "fallback")
+        )
+        assertEquals(
+            "fallback",
+            VaultRepository.sanitizeDisplayName("   ", "fallback")
+        )
+    }
+
+    @Test
+    fun mediaSourceDeleterOnlyAllowsMediaCollectionItemUrisForDeleteRequest() {
+        val imageItem = Uri.parse("content://media/external/images/media/1234")
+        val videoItem = Uri.parse("content://media/external/video/media/5678")
+        val audioItem = Uri.parse("content://media/external/audio/media/90")
+        val filesCollectionItem = Uri.parse("content://media/external/file/42")
+        val safDocUri = Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload%2Fdoc.pdf")
+
+        assertTrue(MediaSourceDeleter.isSupportedMediaDeleteUri(imageItem))
+        assertTrue(MediaSourceDeleter.isSupportedMediaDeleteUri(videoItem))
+        assertTrue(MediaSourceDeleter.isSupportedMediaDeleteUri(audioItem))
+        assertFalse(MediaSourceDeleter.isSupportedMediaDeleteUri(filesCollectionItem))
+        assertFalse(MediaSourceDeleter.isSupportedMediaDeleteUri(safDocUri))
+    }
+
+    @Test
+    fun smartAiClassifierInspectUriHandlesThrowingProviderWithoutCrashing() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val authority = "com.example.blocked.provider"
+        val throwingProvider = object : android.content.ContentProvider() {
+            override fun onCreate(): Boolean = true
+            override fun query(
+                uri: Uri,
+                projection: Array<out String>?,
+                selection: String?,
+                selectionArgs: Array<out String>?,
+                sortOrder: String?
+            ): android.database.Cursor? {
+                throw SecurityException("Provider blocked query")
+            }
+
+            override fun getType(uri: Uri): String? {
+                throw IllegalArgumentException("Unsupported URI")
+            }
+
+            override fun insert(uri: Uri, values: android.content.ContentValues?): Uri? = null
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+            override fun update(
+                uri: Uri,
+                values: android.content.ContentValues?,
+                selection: String?,
+                selectionArgs: Array<out String>?
+            ): Int = 0
+        }
+        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal(authority, throwingProvider)
+
+        val uri = Uri.parse("content://$authority/doc/99")
+        val candidate = SmartAiClassifier.inspectUriForSuggestion(context, uri)
+        assertEquals(uri.toString(), candidate.sourceUriString)
+        assertTrue(candidate.displayName.startsWith("document_"))
     }
 }

@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.content.Context
 import android.content.IntentSender
 import android.graphics.Bitmap
 import android.net.Uri
@@ -8,6 +9,7 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.AccentTheme
 import com.example.data.AiScanCandidate
 import com.example.data.AuthMethod
@@ -36,6 +38,12 @@ import com.example.security.IntruderCameraHelper
 import com.example.security.PanicLockEventBus
 import com.example.security.PanicLockSensorService
 import com.example.security.SystemPermissionsHelper
+import com.example.security.findActivity
+import com.example.update.AppUpdateManifest
+import com.example.update.AppUpdateRepository
+import com.example.update.UpdateCheckResult
+import com.example.update.UpdateDownloadState
+import com.example.update.UpdateInstallLaunchOutcome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,7 +88,12 @@ data class PendingSourceDeleteUi(
 sealed interface PreviewPayload {
     data object None : PreviewPayload
     data class Loading(val item: VaultItemEntity) : PreviewPayload
-    data class ImageBytes(val item: VaultItemEntity, val bytes: ByteArray) : PreviewPayload
+    data class ImageBytes(
+        val item: VaultItemEntity,
+        val bytes: ByteArray,
+        val siblingImages: List<VaultItemEntity> = emptyList(),
+        val currentIndex: Int = 0
+    ) : PreviewPayload
     data class VideoFile(val item: VaultItemEntity, val tempFile: File) : PreviewPayload
     data class AudioFile(val item: VaultItemEntity, val tempFile: File) : PreviewPayload
     data class PdfFile(val item: VaultItemEntity, val tempFile: File) : PreviewPayload
@@ -88,7 +101,8 @@ sealed interface PreviewPayload {
     data class ArchiveOrBinary(
         val item: VaultItemEntity,
         val entries: List<String>,
-        val infoSummary: String
+        val infoSummary: String,
+        val canOpenExternally: Boolean = true
     ) : PreviewPayload
     data class Error(val item: VaultItemEntity, val message: String) : PreviewPayload
 }
@@ -100,6 +114,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val database = VaultDatabase.getInstance(appContext)
     private val repository = VaultRepository(appContext, database.vaultDao(), prefs)
     private val appsRepository = InstalledAppsRepository(appContext)
+    private val updateRepository = AppUpdateRepository(appContext)
 
     val securityConfig: StateFlow<SecurityConfigState> = prefs.configFlow.stateIn(
         scope = viewModelScope,
@@ -144,6 +159,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _externalAppUnlockedEvent = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val externalAppUnlockedEvent: SharedFlow<String> = _externalAppUnlockedEvent.asSharedFlow()
 
+    private val _launchExternalAppEvent = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val launchExternalAppEvent: SharedFlow<String> = _launchExternalAppEvent.asSharedFlow()
+
+    private val _openExternalDocumentEvent = MutableSharedFlow<Pair<File, String>>(extraBufferCapacity = 2)
+    val openExternalDocumentEvent: SharedFlow<Pair<File, String>> = _openExternalDocumentEvent.asSharedFlow()
+
     private val _permissionStatus = MutableStateFlow(SystemPermissionsHelper.getStatus(appContext))
     val permissionStatus: StateFlow<SystemPermissionStatus> = _permissionStatus.asStateFlow()
 
@@ -158,6 +179,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isMediaPlaying = MutableStateFlow(false)
     val isMediaPlaying: StateFlow<Boolean> = _isMediaPlaying.asStateFlow()
+
+    private val _isViewerSessionOpen = MutableStateFlow(false)
+    private val _isExternalDocHandoffActive = MutableStateFlow(false)
+    private val _isExternalUpdateHandoffActive = MutableStateFlow(false)
+    private val _isSystemPickerActive = MutableStateFlow(false)
+    private var pendingLaunchAfterAuthPackage: String? = null
+
+    private val _availableUpdateManifest = MutableStateFlow<AppUpdateManifest?>(null)
+    val availableUpdateManifest: StateFlow<AppUpdateManifest?> = _availableUpdateManifest.asStateFlow()
+
+    private val _isUpdateDialogVisible = MutableStateFlow(false)
+    val isUpdateDialogVisible: StateFlow<Boolean> = _isUpdateDialogVisible.asStateFlow()
+
+    private val _isCheckingForUpdates = MutableStateFlow(false)
+    val isCheckingForUpdates: StateFlow<Boolean> = _isCheckingForUpdates.asStateFlow()
+
+    private val _updateStatusMessage = MutableStateFlow(
+        "Installed: v${BuildConfig.VERSION_NAME} (Code ${BuildConfig.VERSION_CODE})"
+    )
+    val updateStatusMessage: StateFlow<String> = _updateStatusMessage.asStateFlow()
+
+    private val _updateDownloadState = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
+    val updateDownloadState: StateFlow<UpdateDownloadState> = _updateDownloadState.asStateFlow()
+
+    private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
 
     private val _lockedTargetPackage = MutableStateFlow<String?>(null)
     val lockedTargetPackage: StateFlow<String?> = _lockedTargetPackage.asStateFlow()
@@ -208,6 +255,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         refreshPermissionsAndApps()
+        viewModelScope.launch {
+            delay(1_800L)
+            checkForUpdates(userInitiated = false)
+        }
     }
 
     fun openPublicPrivacyPolicy() {
@@ -230,6 +281,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isMediaPlaying.value = playing
     }
 
+    fun setSystemPickerActive(active: Boolean) {
+        _isSystemPickerActive.value = active
+        syncGuardSuppression()
+    }
+
+    fun shouldSuppressAppOpenAd(): Boolean {
+        return _isViewerSessionOpen.value ||
+            _isMediaPlaying.value ||
+            _isExternalDocHandoffActive.value ||
+            _isExternalUpdateHandoffActive.value ||
+            _isSystemPickerActive.value ||
+            _pendingDeleteConfirmation.value != null
+    }
+
+    private fun syncGuardSuppression() {
+        val suppress = _isExternalDocHandoffActive.value ||
+            _isExternalUpdateHandoffActive.value ||
+            _isSystemPickerActive.value ||
+            _pendingDeleteConfirmation.value != null
+        AppLockEngine.setTemporaryGuardSuppression(suppress)
+    }
+
     fun cancelActiveTransfer() {
         transferCancelledFlag.set(true)
         activeTransferJob?.cancel()
@@ -242,9 +315,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onAppBackgrounded() {
         val cfg = securityConfig.value
         if (!cfg.onboardingCompleted || _lockPhase.value != AppLockPhase.UNLOCKED) return
+        val playbackPauseActive = cfg.keepUnlockedDuringPlayback &&
+            (_isMediaPlaying.value || _isViewerSessionOpen.value)
+        val transientInternalHandoff = _isExternalDocHandoffActive.value ||
+            _isExternalUpdateHandoffActive.value ||
+            _isSystemPickerActive.value ||
+            _pendingDeleteConfirmation.value != null
+        if (playbackPauseActive || transientInternalHandoff) {
+            lastBackgroundedAtMs = 0L
+            return
+        }
         lastBackgroundedAtMs = System.currentTimeMillis()
-        val keepForPlayback = cfg.keepUnlockedDuringPlayback && _isMediaPlaying.value
-        if (!keepForPlayback && cfg.autoLockSeconds == 0) {
+        if (cfg.autoLockSeconds == 0) {
             closePreview()
             AppLockEngine.clearUnlockedSessions()
             _lockPhase.value = AppLockPhase.LOCKED
@@ -254,11 +336,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppForegrounded() {
         refreshPermissionStatus()
+        val wasExternalDocHandoff = _isExternalDocHandoffActive.value
+        val wasExternalUpdateHandoff = _isExternalUpdateHandoffActive.value
+        val wasSystemPicker = _isSystemPickerActive.value
+        _isExternalDocHandoffActive.value = false
+        _isExternalUpdateHandoffActive.value = false
+        _isSystemPickerActive.value = false
+        syncGuardSuppression()
+
         val cfg = securityConfig.value
         if (!cfg.onboardingCompleted || _lockPhase.value != AppLockPhase.UNLOCKED) return
+        val playbackPauseActive = cfg.keepUnlockedDuringPlayback &&
+            (_isMediaPlaying.value || _isViewerSessionOpen.value)
+        if (playbackPauseActive || wasExternalDocHandoff || wasExternalUpdateHandoff || wasSystemPicker) {
+            lastBackgroundedAtMs = 0L
+            return
+        }
         if (lastBackgroundedAtMs <= 0L) return
-        val keepForPlayback = cfg.keepUnlockedDuringPlayback && _isMediaPlaying.value
-        if (keepForPlayback) return
 
         val elapsedSeconds = (System.currentTimeMillis() - lastBackgroundedAtMs) / 1000L
         if (elapsedSeconds >= cfg.autoLockSeconds) {
@@ -271,6 +365,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun lockVaultNow() {
+        pendingLaunchAfterAuthPackage = null
         closePreview()
         AppLockEngine.clearUnlockedSessions()
         _isDecoySession.value = false
@@ -284,6 +379,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun triggerPanicLock(reason: com.example.security.PanicTriggerReason? = null) {
+        pendingLaunchAfterAuthPackage = null
         closePreview()
         AppLockEngine.clearUnlockedSessions()
         _isDecoySession.value = false
@@ -300,6 +396,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onExternalLockedAppIntercepted(packageName: String?) {
         if (packageName.isNullOrBlank()) return
+        pendingLaunchAfterAuthPackage = null
         val label = runCatching {
             val pm = appContext.packageManager
             val info = pm.getApplicationInfo(packageName, 0)
@@ -314,11 +411,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun launchAppFromLocker(app: InstalledAppInfo) {
+        val launchIntent = runCatching {
+            appContext.packageManager.getLaunchIntentForPackage(app.packageName)
+        }.getOrNull()
+        if (launchIntent == null) {
+            _statusToast.value = "${app.appName} has no launchable screen."
+            return
+        }
+        val isLocked = app.isLocked || lockedApps.value.any { it.packageName == app.packageName && it.isLocked }
+        if (!isLocked) {
+            _launchExternalAppEvent.tryEmit(app.packageName)
+            return
+        }
+        pendingLaunchAfterAuthPackage = app.packageName
+        _lockedTargetPackage.value = app.packageName
+        _lockedTargetAppLabel.value = app.appName
+        _failedAttempts.value = 0
+        _authErrorMessage.value = null
+        if (securityConfig.value.onboardingCompleted) {
+            _lockPhase.value = AppLockPhase.LOCKED
+        } else {
+            AppLockEngine.markPackageTemporarilyUnlocked(app.packageName)
+            _launchExternalAppEvent.tryEmit(app.packageName)
+        }
+    }
+
     fun dismissLockedTargetAfterCancel() {
         val pkg = _lockedTargetPackage.value
         if (pkg != null) {
             AppLockEngine.resetPromptCooldown()
         }
+        pendingLaunchAfterAuthPackage = null
         _lockedTargetPackage.value = null
         _lockedTargetAppLabel.value = null
     }
@@ -392,6 +516,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun completeUnlock(decoy: Boolean) {
         val interceptedPackage = _lockedTargetPackage.value
+        val pendingLaunchPkg = pendingLaunchAfterAuthPackage
+        pendingLaunchAfterAuthPackage = null
         _failedAttempts.value = 0
         _authErrorMessage.value = null
         _lockedTargetPackage.value = null
@@ -399,9 +525,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (interceptedPackage != null && !decoy) {
             AppLockEngine.markPackageTemporarilyUnlocked(interceptedPackage)
-            // Keep SmartAi Locker itself locked while handing control directly back to the unlocked app
+            // Keep SmartAi Locker itself locked while handing control directly to the unlocked target app
             _lockPhase.value = AppLockPhase.LOCKED
-            _externalAppUnlockedEvent.tryEmit(interceptedPackage)
+            if (interceptedPackage == pendingLaunchPkg) {
+                _launchExternalAppEvent.tryEmit(interceptedPackage)
+            } else {
+                _externalAppUnlockedEvent.tryEmit(interceptedPackage)
+            }
             return
         }
 
@@ -548,19 +678,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         canCancel = true
                     )
 
+                    var lastProgressEmitMs = 0L
                     val outcome = repository.importAndHideFromUri(
                         uri = uri,
                         targetCategory = targetCategory,
                         onProgress = { processed, total ->
-                            val frac = if (total > 0L) (processed.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
-                            _transferProgress.value = VaultTransferProgress(
-                                operationLabel = "Encrypting & Hiding",
-                                currentFileName = name,
-                                currentFileIndex = idx + 1,
-                                totalFiles = uris.size,
-                                fraction = frac,
-                                canCancel = true
-                            )
+                            val nowMs = android.os.SystemClock.elapsedRealtime()
+                            val isComplete = total > 0L && processed >= total
+                            if (isComplete || nowMs - lastProgressEmitMs >= 80L) {
+                                lastProgressEmitMs = nowMs
+                                val frac = if (total > 0L) (processed.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+                                _transferProgress.value = VaultTransferProgress(
+                                    operationLabel = "Encrypting & Hiding",
+                                    currentFileName = name,
+                                    currentFileIndex = idx + 1,
+                                    totalFiles = uris.size,
+                                    fraction = frac,
+                                    canCancel = true
+                                )
+                            }
                         },
                         isCancelled = { transferCancelledFlag.get() }
                     )
@@ -610,11 +746,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             pendingDeleteQueue.addLast(item)
         }
+        syncGuardSuppression()
     }
 
     fun onSystemDeleteConfirmationResult(approved: Boolean) {
         val current = _pendingDeleteConfirmation.value ?: return
         _pendingDeleteConfirmation.value = null
+        syncGuardSuppression()
         viewModelScope.launch {
             if (approved) {
                 repository.finalizePendingImport(current.entity, current.mediaUri)
@@ -631,6 +769,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (pendingDeleteQueue.isNotEmpty()) {
                 _pendingDeleteConfirmation.value = pendingDeleteQueue.removeFirst()
+                syncGuardSuppression()
             }
         }
     }
@@ -651,17 +790,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ?: VaultCategory.DOCUMENTS
                 when (category) {
                     VaultCategory.PHOTOS -> {
+                        val siblings = activeVaultItems.value.filter { it.category == VaultCategory.PHOTOS.name }
+                        val idx = siblings.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
                         val bytes = repository.readDecryptedBytes(item)
-                        _previewPayload.value = PreviewPayload.ImageBytes(item, bytes)
+                        _previewPayload.value = PreviewPayload.ImageBytes(
+                            item = item,
+                            bytes = bytes,
+                            siblingImages = siblings.ifEmpty { listOf(item) },
+                            currentIndex = idx
+                        )
                     }
                     VaultCategory.VIDEOS -> {
-                        val file = repository.createTempStreamFile(item)
+                        _isViewerSessionOpen.value = true
                         _isMediaPlaying.value = true
+                        val file = repository.createTempStreamFile(item)
                         _previewPayload.value = PreviewPayload.VideoFile(item, file)
                     }
                     VaultCategory.AUDIO -> {
-                        val file = repository.createTempStreamFile(item)
+                        _isViewerSessionOpen.value = true
                         _isMediaPlaying.value = true
+                        val file = repository.createTempStreamFile(item)
                         _previewPayload.value = PreviewPayload.AudioFile(item, file)
                     }
                     VaultCategory.DOCUMENTS -> {
@@ -699,72 +847,157 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 _previewPayload.value = PreviewPayload.ArchiveOrBinary(
                                     item = item,
                                     entries = entries,
-                                    infoSummary = "ZIP Archive • ${entries.size} entries inspected inside encrypted sandbox"
+                                    infoSummary = "ZIP Archive • ${entries.size} entries inspected inside encrypted sandbox",
+                                    canOpenExternally = true
                                 )
                             }
                             else -> {
                                 _previewPayload.value = PreviewPayload.ArchiveOrBinary(
                                     item = item,
                                     entries = emptyList(),
-                                    infoSummary = "Encrypted ${item.mimeType} document. Restore to device storage to open with external office apps."
+                                    infoSummary = "Encrypted ${item.mimeType} document. Open safely with an external document viewer or Unhide to Documents/${VaultRepository.RESTORE_SUBFOLDER}.",
+                                    canOpenExternally = true
                                 )
                             }
                         }
                     }
                 }
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                _isViewerSessionOpen.value = false
+                _isMediaPlaying.value = false
                 _previewPayload.value = PreviewPayload.Error(
                     item,
-                    e.localizedMessage ?: "Unable to decrypt file."
+                    if (t is OutOfMemoryError) {
+                        "File is too large to preview in memory. Tap Unhide to restore it to device storage."
+                    } else {
+                        t.localizedMessage ?: "Unable to decrypt file."
+                    }
                 )
             }
         }
     }
 
+    fun navigateImagePreview(targetIndex: Int) {
+        val current = _previewPayload.value as? PreviewPayload.ImageBytes ?: return
+        val siblings = current.siblingImages
+        if (targetIndex !in siblings.indices || targetIndex == current.currentIndex) return
+        val targetItem = siblings[targetIndex]
+        viewModelScope.launch {
+            runCatching {
+                repository.readDecryptedBytes(targetItem)
+            }.onSuccess { bytes ->
+                _previewPayload.value = PreviewPayload.ImageBytes(
+                    item = targetItem,
+                    bytes = bytes,
+                    siblingImages = siblings,
+                    currentIndex = targetIndex
+                )
+            }.onFailure { err ->
+                _statusToast.value = err.localizedMessage ?: "Unable to decrypt image."
+            }
+        }
+    }
+
+    fun openExternalDocumentFromPreview(item: VaultItemEntity) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            runCatching {
+                repository.createTempStreamFile(item)
+            }.onSuccess { tempFile ->
+                _isBusy.value = false
+                _isExternalDocHandoffActive.value = true
+                syncGuardSuppression()
+                _openExternalDocumentEvent.tryEmit(tempFile to item.mimeType)
+            }.onFailure { err ->
+                _isBusy.value = false
+                _statusToast.value = err.localizedMessage ?: "Unable to prepare document preview."
+            }
+        }
+    }
+
     fun closePreview() {
+        _isViewerSessionOpen.value = false
         _isMediaPlaying.value = false
+        _isExternalDocHandoffActive.value = false
+        syncGuardSuppression()
         _previewPayload.value = PreviewPayload.None
-        // Offload secure temp cache wipe to Dispatchers.IO so closing videos/PDFs never freezes the UI
+        // Offload secure temp cache wipe to Dispatchers.IO so closing videos/PDFs/docs never freezes the UI
         viewModelScope.launch(Dispatchers.IO) {
             repository.clearTempStreamCache()
         }
     }
 
     fun unhideItem(item: VaultItemEntity) {
+        unhideItems(listOf(item))
+    }
+
+    fun unhideItems(items: List<VaultItemEntity>) {
+        if (items.isEmpty()) return
         activeTransferJob?.cancel()
         transferCancelledFlag.set(false)
         activeTransferJob = viewModelScope.launch {
             _isBusy.value = true
-            _transferProgress.value = VaultTransferProgress(
-                operationLabel = "Decrypting & Restoring",
-                currentFileName = item.originalName,
-                currentFileIndex = 1,
-                totalFiles = 1,
-                fraction = 0f,
-                canCancel = true
-            )
-            val res = repository.unhideAndRestoreToDevice(
-                item = item,
-                onProgress = { processed, total ->
-                    val frac = if (total > 0L) (processed.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+            var restoredCount = 0
+            var lastFolder: String? = null
+            var lastError: String? = null
+
+            try {
+                items.forEachIndexed { idx, item ->
+                    if (transferCancelledFlag.get()) throw CancellationException()
                     _transferProgress.value = VaultTransferProgress(
                         operationLabel = "Decrypting & Restoring",
                         currentFileName = item.originalName,
-                        currentFileIndex = 1,
-                        totalFiles = 1,
-                        fraction = frac,
+                        currentFileIndex = idx + 1,
+                        totalFiles = items.size,
+                        fraction = 0f,
                         canCancel = true
                     )
-                },
-                isCancelled = { transferCancelledFlag.get() }
-            )
-            _transferProgress.value = null
-            _isBusy.value = false
+                    var lastProgressEmitMs = 0L
+                    val res = repository.unhideAndRestoreToDevice(
+                        item = item,
+                        onProgress = { processed, total ->
+                            val nowMs = android.os.SystemClock.elapsedRealtime()
+                            val isComplete = total > 0L && processed >= total
+                            if (isComplete || nowMs - lastProgressEmitMs >= 80L) {
+                                lastProgressEmitMs = nowMs
+                                val frac = if (total > 0L) (processed.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+                                _transferProgress.value = VaultTransferProgress(
+                                    operationLabel = "Decrypting & Restoring",
+                                    currentFileName = item.originalName,
+                                    currentFileIndex = idx + 1,
+                                    totalFiles = items.size,
+                                    fraction = frac,
+                                    canCancel = true
+                                )
+                            }
+                        },
+                        isCancelled = { transferCancelledFlag.get() }
+                    )
+                    res.onSuccess { folder ->
+                        restoredCount++
+                        lastFolder = folder
+                    }.onFailure { err ->
+                        lastError = err.localizedMessage ?: "Restore failed"
+                    }
+                }
+            } catch (_: CancellationException) {
+                // Handled by cancelActiveTransfer()
+            } finally {
+                _transferProgress.value = null
+                _isBusy.value = false
+            }
+
             if (!transferCancelledFlag.get()) {
-                res.onSuccess { folder ->
-                    _statusToast.value = "Restored ${item.originalName} to $folder"
-                }.onFailure { err ->
-                    _statusToast.value = err.localizedMessage ?: "Restore failed"
+                _statusToast.value = when {
+                    items.size == 1 && restoredCount == 1 ->
+                        "Restored ${items.first().originalName} to ${lastFolder ?: "device storage"}"
+                    restoredCount > 0 && lastError == null ->
+                        "Unhid & restored $restoredCount file(s) to ${lastFolder ?: "device storage"}"
+                    restoredCount > 0 && lastError != null ->
+                        "Restored $restoredCount file(s); some failed: $lastError"
+                    else ->
+                        lastError ?: "Restore failed"
                 }
             }
         }
@@ -818,26 +1051,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleAppLock(app: InstalledAppInfo, locked: Boolean) {
         viewModelScope.launch {
-            repository.toggleLockedApp(app.packageName, app.appName, locked)
-            if (locked) {
-                AppLockEngine.revokePackageUnlock(app.packageName)
-            }
-            val updated = _installedApps.value.map {
-                if (it.packageName == app.packageName) it.copy(isLocked = locked) else it
-            }
-            _installedApps.value = updated
+            runCatching {
+                repository.toggleLockedApp(app.packageName, app.appName, locked)
+                if (locked) {
+                    AppLockEngine.revokePackageUnlock(app.packageName)
+                }
+                val updated = _installedApps.value.map {
+                    if (it.packageName == app.packageName) it.copy(isLocked = locked) else it
+                }
+                _installedApps.value = updated
 
-            val status = SystemPermissionsHelper.getStatus(appContext)
-            _permissionStatus.value = status
-            if (locked) {
-                if (status.usageAccessGranted) {
-                    AppLockMonitorService.startIfPermitted(appContext)
+                val status = SystemPermissionsHelper.getStatus(appContext)
+                _permissionStatus.value = status
+                if (locked) {
+                    if (status.usageAccessGranted) {
+                        AppLockMonitorService.startIfPermitted(appContext)
+                    }
+                    if (!status.usageAccessGranted && !status.accessibilityEnabled) {
+                        _statusToast.value = "${app.appName} marked locked — enable Usage Access or Accessibility Guard to enforce"
+                    } else if (!status.overlayGranted) {
+                        _statusToast.value = "${app.appName} locked — enable Display Over Other Apps for reliable lock prompts"
+                    }
                 }
-                if (!status.usageAccessGranted && !status.accessibilityEnabled) {
-                    _statusToast.value = "${app.appName} marked locked — enable Usage Access or Accessibility Guard to enforce"
-                } else if (!status.overlayGranted) {
-                    _statusToast.value = "${app.appName} locked — enable Display Over Other Apps for reliable lock prompts"
-                }
+            }.onFailure { err ->
+                _statusToast.value = "Could not update lock state for ${app.appName}: ${err.localizedMessage ?: "unexpected error"}"
             }
         }
     }
@@ -873,20 +1110,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isBusy.value = true
             val scanned = withContext(Dispatchers.IO) {
-                uris.map { uri -> SmartAiClassifier.inspectUriForSuggestion(appContext, uri) }
-                    .sortedByDescending { it.confidence }
+                uris.mapNotNull { uri ->
+                    runCatching { SmartAiClassifier.inspectUriForSuggestion(appContext, uri) }.getOrNull()
+                }.sortedByDescending { it.confidence }
             }
             _aiCandidates.value = scanned
             _isBusy.value = false
-            _statusToast.value = "On-device SmartAI scanned ${scanned.size} file(s)"
+            _statusToast.value = if (scanned.isNotEmpty()) {
+                "On-device SmartAI scanned ${scanned.size} file(s)"
+            } else {
+                "Could not inspect selected file(s) from this provider."
+            }
         }
     }
 
     fun autoHideCandidate(candidate: AiScanCandidate) {
         val uriString = candidate.sourceUriString ?: return
+        val parsedUri = runCatching { Uri.parse(uriString) }.getOrNull() ?: run {
+            _statusToast.value = "Invalid file URI for ${candidate.displayName}."
+            return
+        }
         viewModelScope.launch {
             _isBusy.value = true
-            val outcome = repository.importAndHideFromUri(Uri.parse(uriString), candidate.recommendedCategory)
+            val outcome = repository.importAndHideFromUri(parsedUri, candidate.recommendedCategory)
             _isBusy.value = false
             when (outcome) {
                 is VaultImportOutcome.Hidden -> {
@@ -924,10 +1170,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val updated = _aiCandidates.value.toMutableList()
             for (index in updated.indices) {
                 val cand = updated[index]
-                if (!cand.isAlreadyVaulted && cand.sourceUriString != null) {
+                val parsedUri = cand.sourceUriString?.let { raw -> runCatching { Uri.parse(raw) }.getOrNull() }
+                if (!cand.isAlreadyVaulted && parsedUri != null) {
                     when (
                         val outcome = repository.importAndHideFromUri(
-                            Uri.parse(cand.sourceUriString),
+                            parsedUri,
                             cand.recommendedCategory
                         )
                     ) {
@@ -1030,7 +1277,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setKeepUnlockedDuringPlayback(enabled: Boolean) {
-        viewModelScope.launch { prefs.setKeepUnlockedDuringPlayback(enabled) }
+        viewModelScope.launch {
+            prefs.setKeepUnlockedDuringPlayback(enabled)
+            _statusToast.value = if (enabled) {
+                "Video Playback Lock Pause ON — auto-lock paused during active media viewing"
+            } else {
+                "Video Playback Lock Pause OFF — strict auto-lock timer active"
+            }
+        }
     }
 
     fun setBackgroundAudioPlay(enabled: Boolean) {
@@ -1100,5 +1354,183 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             prefs.unlockProFeatures()
             _statusToast.value = "Pro Vault Themes & Deep AI Scan unlocked!"
         }
+    }
+
+    fun checkForUpdates(userInitiated: Boolean) {
+        if (_isCheckingForUpdates.value && !userInitiated) return
+        updateCheckJob?.cancel()
+        updateCheckJob = viewModelScope.launch {
+            _isCheckingForUpdates.value = true
+            when (val result = updateRepository.checkForUpdates()) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    _availableUpdateManifest.value = result.manifest
+                    _updateDownloadState.value = UpdateDownloadState.Idle
+                    _updateStatusMessage.value =
+                        "Update available: v${result.manifest.latestVersionName} (Code ${result.manifest.latestVersionCode})"
+                    _isUpdateDialogVisible.value = true
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    _availableUpdateManifest.value = null
+                    _isUpdateDialogVisible.value = false
+                    _updateDownloadState.value = UpdateDownloadState.Idle
+                    _updateStatusMessage.value =
+                        "Up to date: v${result.currentVersionName} (Code ${result.currentVersionCode})"
+                    if (userInitiated) {
+                        _statusToast.value = "You are on the latest version (v${result.currentVersionName})."
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    _updateStatusMessage.value = result.message
+                    if (userInitiated) {
+                        _statusToast.value = result.message
+                    }
+                }
+            }
+            _isCheckingForUpdates.value = false
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        if (_availableUpdateManifest.value?.forceUpdate == true) return
+        updateDownloadJob?.cancel()
+        _updateDownloadState.value = UpdateDownloadState.Idle
+        _isUpdateDialogVisible.value = false
+    }
+
+    fun performPrimaryUpdateAction(uiContext: Context) {
+        val manifest = _availableUpdateManifest.value ?: return
+        val safeContext = uiContext.findActivity() ?: uiContext
+        if (manifest.storeUrl.isNotBlank()) {
+            _isExternalUpdateHandoffActive.value = true
+            syncGuardSuppression()
+            val opened = updateRepository.openStoreOrWebUpdate(safeContext, manifest)
+            if (opened) {
+                if (!manifest.forceUpdate) {
+                    _isUpdateDialogVisible.value = false
+                }
+                return
+            }
+            _isExternalUpdateHandoffActive.value = false
+            syncGuardSuppression()
+        }
+        if (manifest.apkUrl.isNotBlank()) {
+            startApkDownloadAndInstall(safeContext)
+        } else {
+            _updateDownloadState.value = UpdateDownloadState.Failed(
+                "No store or APK download link is available for this release."
+            )
+        }
+    }
+
+    fun startApkDownloadAndInstall(uiContext: Context) {
+        val manifest = _availableUpdateManifest.value ?: return
+        val safeContext = uiContext.findActivity() ?: uiContext
+        if (manifest.apkUrl.isBlank()) {
+            _updateDownloadState.value = UpdateDownloadState.Failed("No direct APK URL provided.")
+            return
+        }
+        if (!updateRepository.isNetworkAvailable()) {
+            _updateDownloadState.value = UpdateDownloadState.Failed("No internet connection.")
+            return
+        }
+
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            _updateDownloadState.value = UpdateDownloadState.Downloading(
+                progressFraction = null,
+                downloadedBytes = 0L,
+                totalBytes = -1L
+            )
+            val result = updateRepository.downloadApk(
+                manifest = manifest,
+                onProgress = { downloaded, total ->
+                    val fraction = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+                    _updateDownloadState.value = UpdateDownloadState.Downloading(
+                        progressFraction = fraction,
+                        downloadedBytes = downloaded,
+                        totalBytes = total
+                    )
+                },
+                onVerifying = { fileName ->
+                    _updateDownloadState.value = UpdateDownloadState.Verifying(fileName)
+                }
+            )
+            result.onSuccess { apkFile ->
+                launchDownloadedApkInstall(safeContext, apkFile, manifest)
+            }.onFailure { err ->
+                _updateDownloadState.value = UpdateDownloadState.Failed(
+                    err.localizedMessage ?: "Failed to download APK update."
+                )
+            }
+        }
+    }
+
+    fun openUnknownSourcesSettings(uiContext: Context) {
+        val safeContext = uiContext.findActivity() ?: uiContext
+        _isExternalUpdateHandoffActive.value = true
+        syncGuardSuppression()
+        if (!updateRepository.openUnknownAppSourcesSettings(safeContext)) {
+            _isExternalUpdateHandoffActive.value = false
+            syncGuardSuppression()
+        }
+    }
+
+    fun retryInstallDownloadedApk(uiContext: Context) {
+        val manifest = _availableUpdateManifest.value ?: return
+        val apkFile = when (val st = _updateDownloadState.value) {
+            is UpdateDownloadState.ReadyToInstall -> st.apkFile
+            is UpdateDownloadState.NeedsUnknownSourcesPermission -> st.apkFile
+            else -> return
+        }
+        val safeContext = uiContext.findActivity() ?: uiContext
+        launchDownloadedApkInstall(safeContext, apkFile, manifest)
+    }
+
+    fun openUpdateInBrowserFallback(uiContext: Context) {
+        val manifest = _availableUpdateManifest.value ?: return
+        val safeContext = uiContext.findActivity() ?: uiContext
+        _isExternalUpdateHandoffActive.value = true
+        syncGuardSuppression()
+        if (!updateRepository.openStoreOrWebUpdate(safeContext, manifest)) {
+            _isExternalUpdateHandoffActive.value = false
+            syncGuardSuppression()
+            _statusToast.value = "No browser app available to open update link."
+        }
+    }
+
+    private fun launchDownloadedApkInstall(
+        uiContext: Context,
+        apkFile: File,
+        manifest: AppUpdateManifest
+    ) {
+        _isExternalUpdateHandoffActive.value = true
+        syncGuardSuppression()
+        when (updateRepository.launchApkInstaller(uiContext, apkFile)) {
+            UpdateInstallLaunchOutcome.LAUNCHED_INSTALLER -> {
+                _updateDownloadState.value = UpdateDownloadState.ReadyToInstall(apkFile, apkFile.name)
+            }
+            UpdateInstallLaunchOutcome.NEEDS_UNKNOWN_SOURCES_PERMISSION -> {
+                _isExternalUpdateHandoffActive.value = false
+                syncGuardSuppression()
+                _updateDownloadState.value = UpdateDownloadState.NeedsUnknownSourcesPermission(
+                    apkFile = apkFile,
+                    fileName = apkFile.name,
+                    fallbackUrl = manifest.apkUrl.ifBlank { manifest.storeUrl }
+                )
+            }
+            UpdateInstallLaunchOutcome.FAILED -> {
+                _isExternalUpdateHandoffActive.value = false
+                syncGuardSuppression()
+                _updateDownloadState.value = UpdateDownloadState.Failed(
+                    "Unable to launch package installer for ${apkFile.name}."
+                )
+            }
+        }
+    }
+
+    override fun onCleared() {
+        updateCheckJob?.cancel()
+        updateDownloadJob?.cancel()
+        super.onCleared()
     }
 }
