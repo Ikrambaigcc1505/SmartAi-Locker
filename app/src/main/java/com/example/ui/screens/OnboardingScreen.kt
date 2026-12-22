@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -70,7 +71,9 @@ fun OnboardingScreen(
     onOpenPrivacyPolicy: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val biometricSupported = remember { BiometricAuthHelper.isBiometricAvailable(context) }
+    val biometricSupported = remember(context) {
+        runCatching { BiometricAuthHelper.isBiometricAvailable(context) }.getOrDefault(false)
+    }
 
     var step by remember { mutableIntStateOf(0) }
     var pinLength by remember { mutableIntStateOf(4) }
@@ -157,7 +160,7 @@ fun OnboardingScreen(
                             )
                             Spacer(modifier = Modifier.height(12.dp))
                             if (!isConfirmingPin) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     FilterChip(
                                         selected = pinLength == 4,
                                         onClick = {
@@ -165,7 +168,8 @@ fun OnboardingScreen(
                                             firstPin = ""
                                             pinError = null
                                         },
-                                        label = { Text("4-Digit PIN") }
+                                        label = { Text("4-Digit PIN") },
+                                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                     )
                                     FilterChip(
                                         selected = pinLength == 6,
@@ -174,7 +178,8 @@ fun OnboardingScreen(
                                             firstPin = ""
                                             pinError = null
                                         },
-                                        label = { Text("6-Digit PIN") }
+                                        label = { Text("6-Digit PIN") },
+                                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                     )
                                 }
                             }
@@ -224,12 +229,15 @@ fun OnboardingScreen(
                             )
                             if (isConfirmingPin) {
                                 Spacer(modifier = Modifier.height(8.dp))
-                                TextButton(onClick = {
-                                    isConfirmingPin = false
-                                    firstPin = ""
-                                    confirmPin = ""
-                                    pinError = null
-                                }) {
+                                TextButton(
+                                    onClick = {
+                                        isConfirmingPin = false
+                                        firstPin = ""
+                                        confirmPin = ""
+                                        pinError = null
+                                    },
+                                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                ) {
                                     Text("Start Over")
                                 }
                             }
@@ -281,15 +289,21 @@ fun OnboardingScreen(
                             )
                             Spacer(modifier = Modifier.height(14.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                OutlinedButton(onClick = { step = 0 }) {
+                                OutlinedButton(
+                                    onClick = { step = 0 },
+                                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                ) {
                                     Text("Back")
                                 }
                                 if (isConfirmingPattern) {
-                                    TextButton(onClick = {
-                                        isConfirmingPattern = false
-                                        firstPattern = ""
-                                        patternError = null
-                                    }) {
+                                    TextButton(
+                                        onClick = {
+                                            isConfirmingPattern = false
+                                            firstPattern = ""
+                                            patternError = null
+                                        },
+                                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    ) {
                                         Text("Redraw")
                                     }
                                 }
@@ -374,7 +388,10 @@ fun OnboardingScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                OutlinedButton(onClick = { step = 1 }) {
+                                OutlinedButton(
+                                    onClick = { step = 1 },
+                                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                ) {
                                     Text("Back")
                                 }
                                 Button(
@@ -389,7 +406,9 @@ fun OnboardingScreen(
                                             else -> step = 3
                                         }
                                     },
-                                    modifier = Modifier.testTag("onboarding_next_bio")
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .testTag("onboarding_next_bio")
                                 ) {
                                     Text("Continue")
                                 }
@@ -455,7 +474,10 @@ fun OnboardingScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                OutlinedButton(onClick = { step = 2 }) {
+                                OutlinedButton(
+                                    onClick = { step = 2 },
+                                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                ) {
                                     Text("Back")
                                 }
                                 Button(
@@ -472,7 +494,9 @@ fun OnboardingScreen(
                                             decoyPin.takeIf { it.isNotEmpty() }
                                         )
                                     },
-                                    modifier = Modifier.testTag("onboarding_finish_button")
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .testTag("onboarding_finish_button")
                                 ) {
                                     Text("Activate Vault")
                                 }
@@ -484,12 +508,14 @@ fun OnboardingScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TextButton(
                     onClick = onOpenPrivacyPolicy,
-                    modifier = Modifier.testTag("onboarding_privacy_policy_button")
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .testTag("onboarding_privacy_policy_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Policy,
@@ -501,7 +527,9 @@ fun OnboardingScreen(
                 }
                 TextButton(
                     onClick = { WebsiteConfig.openExternalUrl(context, WebsiteConfig.TERMS_URL) },
-                    modifier = Modifier.testTag("onboarding_terms_button")
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .testTag("onboarding_terms_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Description,

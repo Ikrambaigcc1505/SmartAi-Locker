@@ -26,10 +26,13 @@
         android:name="android.permission.ACCESS_ADSERVICES_TOPICS"
         tools:node="remove" />
 
-    <!-- Biometric Authentication (Fingerprint / Face Unlock) -->
+    <!-- Biometric Authentication (optional hardware — Fingerprint / Face Unlock) -->
+    <uses-feature android:name="android.hardware.fingerprint" android:required="false" />
+    <uses-feature android:name="android.hardware.biometrics" android:required="false" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
-    <!-- AI Intruder Selfie front-camera capture (requested at runtime) -->
+    <!-- AI Intruder Selfie front-camera capture (optional hardware, requested at runtime) -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
     <uses-permission android:name="android.permission.CAMERA" />
 

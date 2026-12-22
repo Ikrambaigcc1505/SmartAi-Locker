@@ -17,6 +17,7 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -36,18 +37,24 @@ object IntruderCameraHelper {
 
     private const val TAG = "IntruderCameraHelper"
     private const val GALLERY_ALBUM_NAME = "SmartAi Locker"
+    private const val MAX_INTRUDER_IMAGE_DIMENSION = 1280
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
     fun hasCameraPermission(context: Context): Boolean {
-        return ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.CAMERA
-        ) == PackageManager.PERMISSION_GRANTED
+        return runCatching {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
     }
 
     fun hasFrontCameraFeature(context: Context): Boolean {
-        return context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_FRONT) ||
-            context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+        return runCatching {
+            val pm = context.packageManager ?: return false
+            pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_FRONT) ||
+                pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+        }.getOrDefault(false)
     }
 
     fun captureIntruderSelfie(
@@ -55,27 +62,36 @@ object IntruderCameraHelper {
         lifecycleOwner: LifecycleOwner,
         onCaptured: (IntruderCaptureResult) -> Unit
     ) {
-        if (!hasCameraPermission(context)) {
+        val appContext = context.applicationContext ?: context
+        if (!hasCameraPermission(appContext)) {
             onCaptured(IntruderCaptureResult(null, null, "Camera permission denied — timestamp logged"))
             return
         }
-        if (!hasFrontCameraFeature(context)) {
+        if (!hasFrontCameraFeature(appContext)) {
             onCaptured(IntruderCaptureResult(null, null, "No front camera hardware — timestamp logged"))
+            return
+        }
+        if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            onCaptured(IntruderCaptureResult(null, null, "Screen inactive — timestamp logged"))
             return
         }
 
         val cameraProviderFuture = runCatching {
-            ProcessCameraProvider.getInstance(context)
+            ProcessCameraProvider.getInstance(appContext)
         }.getOrElse { err ->
             Log.w(TAG, "Camera provider unavailable: ${err.message}")
             onCaptured(IntruderCaptureResult(null, null, "Camera unavailable — timestamp logged"))
             return
         }
 
-        val mainExecutor = ContextCompat.getMainExecutor(context)
+        val mainExecutor = ContextCompat.getMainExecutor(appContext)
         cameraProviderFuture.addListener({
             var provider: ProcessCameraProvider? = null
             try {
+                if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    onCaptured(IntruderCaptureResult(null, null, "Screen inactive — timestamp logged"))
+                    return@addListener
+                }
                 provider = cameraProviderFuture.get()
                 if (!provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) {
                     onCaptured(IntruderCaptureResult(null, null, "Front camera unavailable — timestamp logged"))
@@ -102,11 +118,16 @@ object IntruderCameraHelper {
                         override fun onCaptureSuccess(image: ImageProxy) {
                             try {
                                 val bytes = imageProxyToRotatedJpeg(image)
+                                if (bytes.isEmpty()) {
+                                    mainExecutor.execute { runCatching { boundProvider.unbindAll() } }
+                                    onCaptured(IntruderCaptureResult(null, null, "Empty camera frame — timestamp logged"))
+                                    return
+                                }
                                 val encryptedName = "intruder_${UUID.randomUUID()}.enc"
-                                val outDir = File(context.filesDir, "intruder_encrypted").apply { mkdirs() }
+                                val outDir = File(appContext.filesDir, "intruder_encrypted").apply { mkdirs() }
                                 VaultCryptoManager.encryptToFile(bytes, File(outDir, encryptedName))
 
-                                val galleryUri = savePhotoToPublicGallery(context, bytes)
+                                val galleryUri = savePhotoToPublicGallery(appContext, bytes)
                                 mainExecutor.execute { runCatching { boundProvider.unbindAll() } }
 
                                 val note = if (galleryUri != null) {
@@ -115,12 +136,12 @@ object IntruderCameraHelper {
                                     "Captured & saved to encrypted sandbox"
                                 }
                                 onCaptured(IntruderCaptureResult(encryptedName, galleryUri, note))
-                            } catch (e: Exception) {
-                                Log.e(TAG, "Failed saving intruder selfie", e)
+                            } catch (t: Throwable) {
+                                Log.e(TAG, "Failed saving intruder selfie", t)
                                 mainExecutor.execute { runCatching { boundProvider.unbindAll() } }
                                 onCaptured(IntruderCaptureResult(null, null, "Camera save fallback — timestamp logged"))
                             } finally {
-                                image.close()
+                                runCatching { image.close() }
                             }
                         }
 
@@ -131,8 +152,8 @@ object IntruderCameraHelper {
                         }
                     }
                 )
-            } catch (e: Exception) {
-                Log.w(TAG, "CameraX intruder capture fallback: ${e.message}")
+            } catch (t: Throwable) {
+                Log.w(TAG, "CameraX intruder capture fallback: ${t.message}")
                 runCatching { provider?.unbindAll() }
                 onCaptured(IntruderCaptureResult(null, null, "Camera hardware busy — timestamp logged"))
             }
@@ -188,20 +209,39 @@ object IntruderCameraHelper {
     }
 
     private fun imageProxyToRotatedJpeg(image: ImageProxy): ByteArray {
-        val buffer = image.planes[0].buffer
-        val raw = ByteArray(buffer.remaining())
+        val plane = image.planes.firstOrNull() ?: return ByteArray(0)
+        val buffer = plane.buffer
+        val remaining = buffer.remaining()
+        if (remaining <= 0) return ByteArray(0)
+        val raw = ByteArray(remaining)
         buffer.get(raw)
-        val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return raw
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+        var sample = 1
+        while (bounds.outWidth / sample > MAX_INTRUDER_IMAGE_DIMENSION ||
+            bounds.outHeight / sample > MAX_INTRUDER_IMAGE_DIMENSION
+        ) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size, decodeOpts) ?: return raw
+
         val rotation = image.imageInfo.rotationDegrees.toFloat()
         val matrix = Matrix().apply {
             if (rotation != 0f) postRotate(rotation)
             postScale(-1f, 1f) // mirror front selfie naturally
         }
-        val transformed = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-        val out = ByteArrayOutputStream()
-        transformed.compress(Bitmap.CompressFormat.JPEG, 86, out)
-        if (transformed != bitmap) transformed.recycle()
-        bitmap.recycle()
-        return out.toByteArray()
+        val transformed = runCatching {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        }.getOrElse { bitmap }
+        return try {
+            val out = ByteArrayOutputStream()
+            transformed.compress(Bitmap.CompressFormat.JPEG, 84, out)
+            out.toByteArray()
+        } finally {
+            if (transformed != bitmap && !transformed.isRecycled) transformed.recycle()
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
     }
 }

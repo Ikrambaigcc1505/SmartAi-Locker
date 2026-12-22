@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -55,6 +56,7 @@ import com.example.data.DisguiseMode
 import com.example.data.SecurityConfigState
 import com.example.security.BiometricAuthHelper
 import com.example.security.findFragmentActivity
+import com.example.security.showToastSafe
 import com.example.ui.components.FakeCrashOverlay
 import com.example.ui.components.PatternLockPad
 import com.example.ui.components.PinEntryPad
@@ -126,12 +128,16 @@ fun LockScreen(
     var showRecoveryDialog by remember { mutableStateOf(false) }
     var keypadShuffleNonce by remember { mutableIntStateOf((System.currentTimeMillis() and 0xFFFF).toInt()) }
 
-    val canUseBiometric = remember(config.biometricEnabled) {
-        config.biometricEnabled && BiometricAuthHelper.isBiometricAvailable(context)
+    val canUseBiometric = remember(config.biometricEnabled, context) {
+        config.biometricEnabled &&
+            runCatching { BiometricAuthHelper.isBiometricAvailable(context) }.getOrDefault(false)
     }
 
     fun launchBiometricPrompt() {
-        val host = activity ?: return
+        val host = activity ?: run {
+            context.showToastSafe("Biometric unlock unavailable right now. Use PIN or Pattern.")
+            return
+        }
         if (host.isFinishing || host.isDestroyed) return
         BiometricAuthHelper.authenticate(
             activity = host,
@@ -190,7 +196,7 @@ fun LockScreen(
             )
 
             Spacer(modifier = Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 FilterChip(
                     selected = activeMethod == AuthMethod.PIN,
                     onClick = {
@@ -198,7 +204,8 @@ fun LockScreen(
                         enteredPin = ""
                         onClearError()
                     },
-                    label = { Text("Numeric PIN") }
+                    label = { Text("Numeric PIN") },
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                 )
                 if (config.hasPattern) {
                     FilterChip(
@@ -208,7 +215,8 @@ fun LockScreen(
                             enteredPin = ""
                             onClearError()
                         },
-                        label = { Text("Pattern Lock") }
+                        label = { Text("Pattern Lock") },
+                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     )
                 }
             }
@@ -259,7 +267,10 @@ fun LockScreen(
                 )
                 if (canUseBiometric) {
                     Spacer(modifier = Modifier.height(14.dp))
-                    OutlinedButton(onClick = { launchBiometricPrompt() }) {
+                    OutlinedButton(
+                        onClick = { launchBiometricPrompt() },
+                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    ) {
                         Icon(Icons.Default.Fingerprint, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Use Biometric Unlock")
@@ -270,17 +281,21 @@ fun LockScreen(
             Spacer(modifier = Modifier.height(16.dp))
             TextButton(
                 onClick = { showRecoveryDialog = true },
-                modifier = Modifier.testTag("forgot_pin_button")
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .testTag("forgot_pin_button")
             ) {
                 Text("Forgot PIN / Pattern? Offline Recovery")
             }
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TextButton(
                     onClick = onOpenPrivacyPolicy,
-                    modifier = Modifier.testTag("lock_privacy_policy_button")
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .testTag("lock_privacy_policy_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Policy,
@@ -292,7 +307,9 @@ fun LockScreen(
                 }
                 TextButton(
                     onClick = { WebsiteConfig.openExternalUrl(context, WebsiteConfig.TERMS_URL) },
-                    modifier = Modifier.testTag("lock_terms_button")
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .testTag("lock_terms_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Description,

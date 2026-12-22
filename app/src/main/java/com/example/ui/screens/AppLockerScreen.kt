@@ -586,7 +586,7 @@ private fun InstalledAppLockRow(
                 onClick = onOpenApp,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 modifier = Modifier
-                    .defaultMinSize(minHeight = 40.dp)
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .testTag("open_app_button_${app.packageName}")
             ) {
                 Icon(

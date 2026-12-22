@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import android.os.SystemClock
+import android.util.Log
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -74,8 +77,10 @@ import com.example.data.IntruderLogEntity
 import com.example.data.SecurityConfigState
 import com.example.data.SmartAiClassifier
 import com.example.data.SystemPermissionStatus
+import com.example.security.IntruderCameraHelper
 import com.example.security.findActivity
 import com.example.security.safeLaunch
+import com.example.security.showToastSafe
 import com.example.ui.components.GlassCard
 import com.example.ui.components.formatFileSize
 import com.example.ui.components.formatTimestamp
@@ -90,6 +95,7 @@ fun SmartAiIntruderScreen(
     intruderLogs: List<IntruderLogEntity>,
     onBack: () -> Unit,
     onScanUris: (List<Uri>) -> Unit,
+    onSystemPickerStateChanged: (Boolean) -> Unit = {},
     onAutoHideCandidate: (AiScanCandidate) -> Unit,
     onAutoHideAll: () -> Unit,
     onReclassifyVault: () -> Unit,
@@ -107,18 +113,98 @@ fun SmartAiIntruderScreen(
     val activity = remember(context) { context.findActivity() }
     val lifecycleOwner = LocalLifecycleOwner.current
     var selectedTab by remember { mutableIntStateOf(0) }
+    var lastScanTapMs by remember { mutableStateOf(0L) }
+    var isPickerOpen by remember { mutableStateOf(false) }
+    val hasCameraHardware = remember(context) { IntruderCameraHelper.hasFrontCameraFeature(context) }
+
+    fun deliverScannedUris(uris: List<Uri>) {
+        isPickerOpen = false
+        onSystemPickerStateChanged(false)
+        val validUris = uris.filter { it != Uri.EMPTY }.distinct()
+        if (validUris.isNotEmpty()) {
+            try {
+                onScanUris(validUris)
+            } catch (t: Throwable) {
+                Log.e("SmartAiScan", "Error dispatching scanned URIs", t)
+                context.showToastSafe("Unable to scan selected files. Please try again.")
+            }
+        }
+    }
 
     val scanPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isNotEmpty()) onScanUris(uris)
-    }
+    ) { uris -> deliverScannedUris(uris) }
+
+    val fallbackScanPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetMultipleContents()
+    ) { uris -> deliverScannedUris(uris) }
 
     val cameraPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
+        onSystemPickerStateChanged(false)
         onRefreshPermissions()
         if (granted) onToggleIntruderSelfie(true)
+    }
+
+    fun launchSafeScanPicker() {
+        val now = SystemClock.elapsedRealtime()
+        if (isPickerOpen || now - lastScanTapMs < 500L) return
+        val host = activity ?: context.findActivity()
+        if (host == null || host.isFinishing || host.isDestroyed) {
+            context.showToastSafe("Screen is not ready to open file picker. Please try again.")
+            return
+        }
+        lastScanTapMs = now
+        isPickerOpen = true
+        onSystemPickerStateChanged(true)
+        try {
+            val primaryOk = scanPickerLauncher.safeLaunch(
+                context = host,
+                input = arrayOf("*/*"),
+                tag = "SmartAiScanPicker",
+                unavailableMessage = null
+            )
+            if (primaryOk) return
+
+            val fallbackOk = fallbackScanPickerLauncher.safeLaunch(
+                context = host,
+                input = "*/*",
+                tag = "SmartAiScanFallback",
+                unavailableMessage = "No document picker available on this device to scan files."
+            )
+            if (!fallbackOk) {
+                isPickerOpen = false
+                onSystemPickerStateChanged(false)
+            }
+        } catch (t: Throwable) {
+            Log.e("SmartAiScan", "Unexpected scan picker failure", t)
+            isPickerOpen = false
+            onSystemPickerStateChanged(false)
+            context.showToastSafe("Unable to launch file scan picker on this device.")
+        }
+    }
+
+    fun requestCameraPermissionSafely(tag: String) {
+        if (!hasCameraHardware) {
+            context.showToastSafe("No camera hardware detected on this device.")
+            return
+        }
+        val host = activity ?: context.findActivity()
+        if (host == null || host.isFinishing || host.isDestroyed) {
+            context.showToastSafe("Unable to request Camera permission right now.")
+            return
+        }
+        onSystemPickerStateChanged(true)
+        val launched = cameraPermLauncher.safeLaunch(
+            context = host,
+            input = Manifest.permission.CAMERA,
+            tag = tag,
+            unavailableMessage = "Unable to request Camera permission on this device."
+        )
+        if (!launched) {
+            onSystemPickerStateChanged(false)
+        }
     }
 
     Scaffold(
@@ -142,17 +228,20 @@ fun SmartAiIntruderScreen(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("SmartAI Scan") }
+                    text = { Text("SmartAI Scan") },
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                 )
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("Intruders (${intruderLogs.size})") }
+                    text = { Text("Intruders (${intruderLogs.size})") },
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                 )
                 Tab(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    text = { Text("Decoy Vault") }
+                    text = { Text("Decoy Vault") },
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                 )
             }
 
@@ -259,25 +348,21 @@ fun SmartAiIntruderScreen(
                                     }
                                 }
                                 Spacer(modifier = Modifier.height(12.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     Button(
-                                        onClick = {
-                                            scanPickerLauncher.safeLaunch(
-                                                context = context,
-                                                input = arrayOf("*/*"),
-                                                tag = "SmartAiScanPicker",
-                                                unavailableMessage = "No document picker available to scan files."
-                                            )
-                                        },
+                                        onClick = { launchSafeScanPicker() },
                                         modifier = Modifier
                                             .weight(1f)
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                             .testTag("ai_scan_files_button")
                                     ) {
                                         Text("Scan Files")
                                     }
                                     OutlinedButton(
                                         onClick = onReclassifyVault,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                     ) {
                                         Text("Re-Tag Vault")
                                     }
@@ -304,7 +389,10 @@ fun SmartAiIntruderScreen(
                                             )
                                         }
                                         Spacer(modifier = Modifier.width(8.dp))
-                                        Button(onClick = { onWatchRewardedUnlock(activity) }) {
+                                        Button(
+                                            onClick = { onWatchRewardedUnlock(activity) },
+                                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        ) {
                                             Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text("Unlock")
@@ -326,7 +414,10 @@ fun SmartAiIntruderScreen(
                                         "Auto-Hide Suggestions ($pendingCount)",
                                         style = MaterialTheme.typography.titleMedium
                                     )
-                                    Button(onClick = onAutoHideAll) {
+                                    Button(
+                                        onClick = onAutoHideAll,
+                                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    ) {
                                         Text("Hide All")
                                     }
                                 }
@@ -366,10 +457,10 @@ fun SmartAiIntruderScreen(
                                             fontWeight = FontWeight.Bold
                                         )
                                         Text(
-                                            if (permissionStatus.cameraGranted) {
-                                                "Zero shutter sound/flash • Saved to vault & Pictures/SmartAi Locker"
-                                            } else {
-                                                "Camera permission needed to capture intruder photos"
+                                            when {
+                                                !hasCameraHardware -> "No front camera detected — timestamps still logged"
+                                                permissionStatus.cameraGranted -> "Zero shutter sound/flash • Saved to vault & Pictures/SmartAi Locker"
+                                                else -> "Camera permission needed to capture intruder photos"
                                             },
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -377,14 +468,10 @@ fun SmartAiIntruderScreen(
                                     }
                                     Switch(
                                         checked = config.intruderSelfieEnabled,
+                                        enabled = hasCameraHardware || config.intruderSelfieEnabled,
                                         onCheckedChange = { enabled ->
                                             if (enabled && !permissionStatus.cameraGranted) {
-                                                cameraPermLauncher.safeLaunch(
-                                                    context = context,
-                                                    input = Manifest.permission.CAMERA,
-                                                    tag = "SmartAiCameraSwitch",
-                                                    unavailableMessage = "Unable to request Camera permission on this device."
-                                                )
+                                                requestCameraPermissionSafely("SmartAiCameraSwitch")
                                             } else {
                                                 onToggleIntruderSelfie(enabled)
                                             }
@@ -393,25 +480,36 @@ fun SmartAiIntruderScreen(
                                 }
 
                                 Spacer(modifier = Modifier.height(10.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (!permissionStatus.cameraGranted) {
-                                        Button(onClick = {
-                                            cameraPermLauncher.safeLaunch(
-                                                context = context,
-                                                input = Manifest.permission.CAMERA,
-                                                tag = "SmartAiGrantCameraBtn",
-                                                unavailableMessage = "Unable to request Camera permission on this device."
-                                            )
-                                        }) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    if (!hasCameraHardware) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                context.showToastSafe("No camera hardware detected on this device.")
+                                            },
+                                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        ) {
+                                            Text("Camera Unavailable")
+                                        }
+                                    } else if (!permissionStatus.cameraGranted) {
+                                        Button(
+                                            onClick = { requestCameraPermissionSafely("SmartAiGrantCameraBtn") },
+                                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        ) {
                                             Text("Grant Camera")
                                         }
                                     } else {
-                                        OutlinedButton(onClick = { onTestIntruderSelfie(lifecycleOwner) }) {
+                                        OutlinedButton(
+                                            onClick = { onTestIntruderSelfie(lifecycleOwner) },
+                                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        ) {
                                             Text("Test Capture")
                                         }
                                     }
                                     if (intruderLogs.isNotEmpty()) {
-                                        TextButton(onClick = onClearIntruderLogs) {
+                                        TextButton(
+                                            onClick = onClearIntruderLogs,
+                                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        ) {
                                             Text("Clear Logs", color = MaterialTheme.colorScheme.error)
                                         }
                                     }
@@ -516,7 +614,10 @@ private fun AiCandidateCard(
                     )
                 }
             } else {
-                Button(onClick = onLockNow) {
+                Button(
+                    onClick = onLockNow,
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                ) {
                     Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Hide")
@@ -671,7 +772,9 @@ private fun DecoyVaultConfigTab(
                             fakePin = ""
                         }
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                 ) {
                     Text("Save & Enable Decoy PIN")
                 }

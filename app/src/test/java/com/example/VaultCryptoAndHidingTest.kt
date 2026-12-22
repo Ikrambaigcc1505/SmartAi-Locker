@@ -213,4 +213,39 @@ class VaultCryptoAndHidingTest {
         assertEquals(uri.toString(), candidate.sourceUriString)
         assertTrue(candidate.displayName.startsWith("document_"))
     }
+
+    @Test
+    fun biometricHelperFailsSafelyWithoutHardwareOrEnrollment() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertFalse(com.example.security.BiometricAuthHelper.hasBiometricHardware(context))
+        assertFalse(com.example.security.BiometricAuthHelper.isBiometricAvailable(context))
+
+        val activity = org.robolectric.Robolectric.buildActivity(androidx.fragment.app.FragmentActivity::class.java)
+            .setup()
+            .get()
+        var errorMessage: String? = null
+        var succeeded = false
+        com.example.security.BiometricAuthHelper.authenticate(
+            activity = activity,
+            onSuccess = { succeeded = true },
+            onError = { errorMessage = it }
+        )
+        assertFalse(succeeded)
+        assertNotNull(errorMessage)
+    }
+
+    @Test
+    fun flagSecureDefaultsToFalseForOnboardingAndReviewScreenshots() {
+        val defaultConfig = com.example.data.SecurityConfigState()
+        assertFalse(
+            "FLAG_SECURE must default to false so Create Vault / Onboarding screenshots are not black",
+            defaultConfig.flagSecureEnabled
+        )
+    }
+
+    @Test
+    fun versionMetadataMatchesAmazonResubmissionBump() {
+        assertEquals(2, BuildConfig.VERSION_CODE)
+        assertEquals("1.1", BuildConfig.VERSION_NAME)
+    }
 }

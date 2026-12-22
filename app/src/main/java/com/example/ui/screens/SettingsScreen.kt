@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -115,12 +116,18 @@ fun SettingsScreen(
     val activity = remember(context) { context.findActivity() }
     val scope = rememberCoroutineScope()
     val vaultColors = LocalVaultColors.current
-    val biometricReady = remember { BiometricAuthHelper.isBiometricAvailable(context) }
-    val accelerometerReady = remember { PanicLockSensorManager.hasAccelerometer(context) }
-    var cameraGranted by remember {
+    val biometricReady = remember(context) {
+        runCatching { BiometricAuthHelper.isBiometricAvailable(context) }.getOrDefault(false)
+    }
+    val accelerometerReady = remember(context) {
+        runCatching { PanicLockSensorManager.hasAccelerometer(context) }.getOrDefault(false)
+    }
+    var cameraGranted by remember(context) {
         mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                PackageManager.PERMISSION_GRANTED
+            runCatching {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                    PackageManager.PERMISSION_GRANTED
+            }.getOrDefault(false)
         )
     }
 
@@ -195,7 +202,8 @@ fun SettingsScreen(
                                     } else {
                                         Text(preset.label)
                                     }
-                                }
+                                },
+                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             )
                         }
                     }
@@ -215,7 +223,9 @@ fun SettingsScreen(
                                 selected = config.preferredAuthMethod == method,
                                 onClick = { onSetPreferredAuth(method) },
                                 label = { Text(method.label) },
-                                modifier = Modifier.testTag("settings_auth_method_${method.name}")
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .testTag("settings_auth_method_${method.name}")
                             )
                         }
                     }
@@ -361,9 +371,10 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(10.dp))
                     SettingSwitchRow(
                         title = "Screenshot & Recents Shield (FLAG_SECURE)",
-                        subtitle = "Blocks screenshots & blurs app preview in recent tasks",
+                        subtitle = "Optional — blocks screenshots inside the unlocked vault only",
                         checked = config.flagSecureEnabled,
-                        onCheckedChange = onSetFlagSecure
+                        onCheckedChange = onSetFlagSecure,
+                        switchTestTag = "settings_flag_secure_switch"
                     )
                 }
             }
@@ -514,7 +525,8 @@ fun SettingsScreen(
                             FilterChip(
                                 selected = config.themeMode == mode,
                                 onClick = { onSetThemeMode(mode) },
-                                label = { Text(mode.label) }
+                                label = { Text(mode.label) },
+                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             )
                         }
                     }
@@ -535,7 +547,8 @@ fun SettingsScreen(
                                 },
                                 label = {
                                     Text(if (locked) "${accent.label} (Pro)" else accent.label)
-                                }
+                                },
+                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             )
                         }
                     }

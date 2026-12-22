@@ -119,9 +119,10 @@ class MainActivity : FragmentActivity() {
             val config by viewModel.securityConfig.collectAsStateWithLifecycle()
             val lockPhase by viewModel.lockPhase.collectAsStateWithLifecycle()
 
-            // Dynamically enforce FLAG_SECURE screenshot & recents protection
-            LaunchedEffect(config.flagSecureEnabled) {
-                if (config.flagSecureEnabled) {
+            // Dynamically enforce FLAG_SECURE only when explicitly enabled in Settings and vault is unlocked
+            // (keeps Splash, Onboarding / Create Vault, and Lock screens screenshot-friendly for verification).
+            LaunchedEffect(config.flagSecureEnabled, lockPhase) {
+                if (config.flagSecureEnabled && lockPhase == AppLockPhase.UNLOCKED) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -656,6 +657,9 @@ private fun SmartAiAppRoot(
                                             intruderLogs = intruderLogs,
                                             onBack = { navController.popBackStack() },
                                             onScanUris = { uris -> viewModel.scanCandidateUris(uris) },
+                                            onSystemPickerStateChanged = { active ->
+                                                viewModel.setSystemPickerActive(active)
+                                            },
                                             onAutoHideCandidate = { cand -> viewModel.autoHideCandidate(cand) },
                                             onAutoHideAll = { viewModel.autoHideAllSuggested() },
                                             onReclassifyVault = { viewModel.reclassifyVaultItems() },
