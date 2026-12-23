@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CameraFront
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.LockReset
@@ -33,9 +34,11 @@ import androidx.compose.material.icons.filled.Pattern
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -53,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -67,15 +71,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.BuildConfig
 import com.example.config.WebsiteConfig
 import com.example.data.AccentTheme
 import com.example.data.AuthMethod
 import com.example.data.AutoLockPreset
 import com.example.data.SecurityConfigState
+import com.example.data.SystemPermissionStatus
 import com.example.data.ThemeMode
 import com.example.security.BiometricAuthHelper
 import com.example.security.PanicLockSensorManager
+import com.example.security.SystemPermissionsHelper
 import com.example.security.findActivity
 import com.example.security.safeLaunch
 import com.example.ui.components.GlassCard
@@ -88,10 +97,13 @@ import kotlinx.coroutines.launch
 @Composable
 fun SettingsScreen(
     config: SecurityConfigState,
+    permissionStatus: SystemPermissionStatus = SystemPermissionStatus(),
     isPanicSensorMonitoring: Boolean = false,
     isCheckingForUpdates: Boolean = false,
     updateStatusMessage: String = "Installed: v${BuildConfig.VERSION_NAME} (Code ${BuildConfig.VERSION_CODE})",
     onBack: () -> Unit,
+    onRefreshPermissions: () -> Unit = {},
+    onOpenAppLocker: () -> Unit = {},
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetAccentTheme: (AccentTheme) -> Unit,
     onSetPreferredAuth: (AuthMethod) -> Unit,
@@ -145,6 +157,19 @@ fun SettingsScreen(
     var showChangePatternDialog by remember { mutableStateOf(false) }
     var showQuestionsDialog by remember { mutableStateOf(false) }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                onRefreshPermissions()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -165,6 +190,100 @@ fun SettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // App Lock Service Health Check
+            item {
+                val allCoreHealthy = (permissionStatus.accessibilityServiceConnected ||
+                    (permissionStatus.usageAccessGranted && permissionStatus.monitorServiceRunning)) &&
+                    permissionStatus.overlayGranted &&
+                    permissionStatus.batteryOptimizationIgnored
+                GlassCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_app_lock_health_card"),
+                    highlightBorder = !allCoreHealthy
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = if (allCoreHealthy) Icons.Default.Security else Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = if (allCoreHealthy) vaultColors.verified else vaultColors.warning
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "App Lock Service Health",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (allCoreHealthy) {
+                                    "All foreground guards & battery exemptions active"
+                                } else {
+                                    "Check Accessibility, Usage Access, Overlay & Battery below"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val accessibilityLabel = when {
+                            permissionStatus.accessibilityServiceConnected -> "Accessibility: Connected"
+                            permissionStatus.accessibilityEnabled -> "Accessibility: Restart"
+                            else -> "Accessibility: Off"
+                        }
+                        FilterChip(
+                            selected = permissionStatus.accessibilityServiceConnected,
+                            onClick = { SystemPermissionsHelper.openAccessibilitySettings(context) },
+                            label = { Text(accessibilityLabel) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (permissionStatus.accessibilityServiceConnected) {
+                                        Icons.Default.CheckCircle
+                                    } else {
+                                        Icons.Default.Warning
+                                    },
+                                    contentDescription = null
+                                )
+                            },
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        )
+                        FilterChip(
+                            selected = permissionStatus.usageAccessGranted,
+                            onClick = { SystemPermissionsHelper.openUsageAccessSettings(context) },
+                            label = { Text(if (permissionStatus.usageAccessGranted) "Usage: Granted" else "Usage: Off") },
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        )
+                        FilterChip(
+                            selected = permissionStatus.overlayGranted,
+                            onClick = { SystemPermissionsHelper.openOverlaySettings(context) },
+                            label = { Text(if (permissionStatus.overlayGranted) "Overlay: Granted" else "Overlay: Off") },
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        )
+                        FilterChip(
+                            selected = permissionStatus.batteryOptimizationIgnored,
+                            onClick = { SystemPermissionsHelper.openBatteryOptimizationSettings(context) },
+                            label = { Text(if (permissionStatus.batteryOptimizationIgnored) "Battery: Unrestricted" else "Battery: Restricted") },
+                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onOpenAppLocker,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("settings_open_app_locker_health")
+                    ) {
+                        Text("Open Full App Guard Health Check")
+                    }
+                }
+            }
+
             // Auto-Lock Timer Settings
             item {
                 GlassCard(modifier = Modifier.fillMaxWidth(), highlightBorder = true) {
@@ -290,10 +409,10 @@ fun SettingsScreen(
                         Icon(Icons.Default.CameraFront, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Silent Intruder Capture (3 Wrong Tries)", style = MaterialTheme.typography.titleMedium)
+                            Text("Failed-Attempt Photo Capture (3 Wrong Tries)", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                if (cameraGranted) "Captures silently with zero sound/flash & saves to Pictures/SmartAi Locker"
-                                else "Requires Camera permission for silent front capture",
+                                if (cameraGranted) "Opt-in front camera capture saved to Pictures/SmartAi Locker"
+                                else "Requires Camera permission for opt-in front capture",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -383,7 +502,7 @@ fun SettingsScreen(
             item {
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        "Stealth, Disguise & Panic Lock",
+                        "Icon Style, Cover & Panic Lock",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -397,7 +516,7 @@ fun SettingsScreen(
                         Icon(Icons.Default.VisibilityOff, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "App Disguise (${config.disguiseMode.launcherLabel})",
+                            text = "Icon Style (${config.disguiseMode.launcherLabel})",
                             modifier = Modifier.weight(1f)
                         )
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
@@ -411,8 +530,8 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     SettingSwitchRow(
-                        title = "Fake Crash Cover Dialog",
-                        subtitle = "Shows 'App stopped' overlay; long-press OK to unlock",
+                        title = "Decoy Error Cover (Optional)",
+                        subtitle = "Optional cover dialog over locked apps; long-press OK to unlock",
                         checked = config.fakeCrashEnabled,
                         onCheckedChange = onSetFakeCrashEnabled
                     )

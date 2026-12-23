@@ -78,7 +78,7 @@ fun AppDisguiseScreen(
         Scaffold(
             topBar = {
                 TopAppBar(
-                    title = { Text("App Disguise & Stealth") },
+                    title = { Text("Icon Style & Lock Cover") },
                     navigationIcon = {
                         IconButton(onClick = onBack, modifier = Modifier.testTag("disguise_back")) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -104,14 +104,14 @@ fun AppDisguiseScreen(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                "Launcher Icon & App Name Disguise",
+                                "Home-Screen Icon Style",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            "Replace the SmartAi Locker home-screen icon and title using Android activity aliases. In Calculator mode, opening the app displays a working scientific calculator; type your PIN + '=' to enter the vault.",
+                            "Customize the SmartAi Locker home-screen icon and label using Android activity aliases. In Calculator Lock Mode, opening the app shows a working scientific calculator; type your PIN + '=' to open your vault.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -189,14 +189,14 @@ fun AppDisguiseScreen(
                     ) {
                         Icon(Icons.Default.Calculate, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Open Working Secret Calculator Preview")
+                        Text("Preview Calculator Lock Mode")
                     }
                 }
 
                 item {
                     GlassCard(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            "Stealth Lock Overlays",
+                            "Optional Lock Screen Overlays",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -240,9 +240,9 @@ fun AppDisguiseScreen(
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Fake Crash Cover Screen", style = MaterialTheme.typography.titleMedium)
+                                Text("Decoy Error Cover (Optional)", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    "Shows 'App has stopped' on locked apps. Long-press 'OK' to reveal PIN/Biometrics",
+                                    "Displays an optional cover dialog over locked apps. Long-press 'OK' to open PIN/Biometrics",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -261,7 +261,7 @@ fun AppDisguiseScreen(
                                 .fillMaxWidth()
                                 .testTag("preview_fake_crash_button")
                         ) {
-                            Text("Test Fake Crash Dialog (Long-Press OK)")
+                            Text("Preview Decoy Error Cover (Long-Press OK)")
                         }
                     }
                 }

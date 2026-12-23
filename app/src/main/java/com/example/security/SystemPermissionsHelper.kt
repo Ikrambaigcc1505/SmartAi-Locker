@@ -24,6 +24,8 @@ object SystemPermissionsHelper {
             usageAccessGranted = hasUsageStatsPermission(context),
             overlayGranted = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false),
             accessibilityEnabled = isAccessibilityServiceEnabled(context),
+            accessibilityServiceConnected = AppLockAccessibilityService.isServiceConnected(),
+            monitorServiceRunning = AppLockMonitorService.isServiceRunning(),
             deviceAdminEnabled = isDeviceAdminActive(context),
             batteryOptimizationIgnored = isIgnoringBatteryOptimizations(context),
             cameraGranted = runCatching {
@@ -154,6 +156,25 @@ object SystemPermissionsHelper {
     fun openOemAutoStartSettings(context: Context): Boolean {
         val packageUri = Uri.parse("package:${context.packageName}")
         val candidates = listOf(
+            // Transsion / Infinix XOS / Tecno HiOS
+            Intent().setComponent(
+                ComponentName(
+                    "com.transsion.phonemaster",
+                    "com.cyin.himgr.autostart.AutoStartActivity"
+                )
+            ),
+            Intent().setComponent(
+                ComponentName(
+                    "com.transsion.phonemaster",
+                    "com.transsion.phonemaster.MainActivity"
+                )
+            ),
+            Intent().setComponent(
+                ComponentName(
+                    "com.transsion.power",
+                    "com.transsion.power.PowerMainActivity"
+                )
+            ),
             Intent().setComponent(
                 ComponentName(
                     "com.miui.securitycenter",

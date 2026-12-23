@@ -2,6 +2,7 @@ package com.example
 
 import android.app.Activity
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.WindowManager
@@ -119,6 +120,8 @@ class MainActivity : FragmentActivity() {
             val config by viewModel.securityConfig.collectAsStateWithLifecycle()
             val lockPhase by viewModel.lockPhase.collectAsStateWithLifecycle()
 
+            val lockedTargetAppLabel by viewModel.lockedTargetAppLabel.collectAsStateWithLifecycle()
+
             // Dynamically enforce FLAG_SECURE only when explicitly enabled in Settings and vault is unlocked
             // (keeps Splash, Onboarding / Create Vault, and Lock screens screenshot-friendly for verification).
             LaunchedEffect(config.flagSecureEnabled, lockPhase) {
@@ -127,6 +130,13 @@ class MainActivity : FragmentActivity() {
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
+            }
+
+            // Ensure lock overlay presents reliably over keyguard/transitions when intercepting an external app.
+            LaunchedEffect(lockPhase, lockedTargetAppLabel) {
+                updateLockOverlayWindowFlags(
+                    lockedForExternalApp = lockPhase == AppLockPhase.LOCKED && !lockedTargetAppLabel.isNullOrBlank()
+                )
             }
 
             // SensorManager Panic Lock Service (monitors Shake & Face-Down while vault session is unlocked)
@@ -288,6 +298,26 @@ class MainActivity : FragmentActivity() {
         val pkg = intent?.getStringExtra(AppLockMonitorService.EXTRA_LOCKED_TARGET_PACKAGE)
         if (!pkg.isNullOrBlank()) {
             viewModel.onExternalLockedAppIntercepted(pkg)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun updateLockOverlayWindowFlags(lockedForExternalApp: Boolean) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                setShowWhenLocked(lockedForExternalApp)
+                setTurnScreenOn(lockedForExternalApp)
+            } else if (lockedForExternalApp) {
+                window.addFlags(
+                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                        WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                )
+            } else {
+                window.clearFlags(
+                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                        WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                )
+            }
         }
     }
 }
@@ -614,6 +644,7 @@ private fun SmartAiAppRoot(
                                             installedApps = installedApps,
                                             onBack = { navController.popBackStack() },
                                             onRefresh = { viewModel.refreshPermissionsAndApps() },
+                                            onRestartMonitor = { viewModel.restartAppGuardMonitor() },
                                             onToggleAppLock = { app, locked ->
                                                 viewModel.toggleAppLock(app, locked)
                                             },
@@ -700,6 +731,9 @@ private fun SmartAiAppRoot(
                                             },
                                             onPermanentDelete = { item ->
                                                 viewModel.permanentDeleteItem(item)
+                                            },
+                                            onSystemPickerStateChanged = { active ->
+                                                viewModel.setSystemPickerActive(active)
                                             }
                                         )
                                     }
@@ -707,10 +741,13 @@ private fun SmartAiAppRoot(
                                     composable<VaultRoute.Settings> {
                                         SettingsScreen(
                                             config = config,
+                                            permissionStatus = permissionStatus,
                                             isPanicSensorMonitoring = isPanicSensorMonitoring,
                                             isCheckingForUpdates = isCheckingForUpdates,
                                             updateStatusMessage = updateStatusMessage,
                                             onBack = { navController.popBackStack() },
+                                            onRefreshPermissions = { viewModel.refreshPermissionStatus() },
+                                            onOpenAppLocker = { navController.navigate(VaultRoute.AppLocker) },
                                             onSetThemeMode = { viewModel.setThemeMode(it) },
                                             onSetAccentTheme = { viewModel.setAccentTheme(it) },
                                             onSetPreferredAuth = { viewModel.setPreferredAuthMethod(it) },

@@ -29,6 +29,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -46,6 +47,9 @@ class AppLockMonitorService : Service() {
 
     @Volatile
     private var lastQueriedForegroundPackage: String? = null
+
+    @Volatile
+    private var hasHydratedState: Boolean = false
 
     @Volatile
     private var screenInteractive: Boolean = true
@@ -82,9 +86,11 @@ class AppLockMonitorService : Service() {
             }
         }.onFailure { err ->
             Log.w(TAG, "Unable to promote monitor service to foreground: ${err.message}")
+            isRunning = false
             stopSelf()
             return
         }
+        isRunning = true
 
         val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
         screenInteractive = powerManager?.isInteractive != false
@@ -121,8 +127,25 @@ class AppLockMonitorService : Service() {
                             .filter { it.isLocked }
                             .map { it.packageName }
                             .toSet()
+                        hasHydratedState = true
                     }
             }
+        }
+    }
+
+    private suspend fun hydrateStateIfNeeded() {
+        if (hasHydratedState) return
+        runCatching {
+            cachedConfig = SecurityPreferences(applicationContext).configFlow.first()
+            cachedLockedPackages = VaultDatabase.getInstance(applicationContext)
+                .vaultDao()
+                .getLockedAppsOnce()
+                .filter { it.isLocked }
+                .map { it.packageName }
+                .toSet()
+            hasHydratedState = true
+        }.onFailure { err ->
+            Log.w(TAG, "Cold-start monitor hydration failed: ${err.message}")
         }
     }
 
@@ -145,12 +168,14 @@ class AppLockMonitorService : Service() {
         }
     }
 
-    private fun checkForegroundApp() {
+    private suspend fun checkForegroundApp() {
+        hydrateStateIfNeeded()
         val cfg = cachedConfig
         if (!cfg.onboardingCompleted || !cfg.hasMasterPin) return
         if (!SystemPermissionsHelper.hasUsageStatsPermission(applicationContext)) return
-        // Avoid duplicate prompts when AccessibilityService is actively intercepting windows.
-        if (SystemPermissionsHelper.isAccessibilityServiceEnabled(applicationContext)) return
+        // Suppress polling only when AccessibilityService is actively connected & bound.
+        // If an OEM battery killer froze/unbound the service, keep polling as resilient backup.
+        if (AppLockAccessibilityService.isServiceConnected()) return
 
         val lockedSet = cachedLockedPackages
         if (lockedSet.isEmpty() && !cfg.settingsAppLocked) return
@@ -172,7 +197,8 @@ class AppLockMonitorService : Service() {
                     Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP or
                         Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                        Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+                        Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or
+                        Intent.FLAG_ACTIVITY_NO_ANIMATION
                 )
                 putExtra(EXTRA_LOCKED_TARGET_PACKAGE, decision.targetPackage)
             }
@@ -247,6 +273,7 @@ class AppLockMonitorService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        isRunning = false
         runCatching { unregisterReceiver(screenStateReceiver) }
         monitorJob?.cancel()
         observerJob?.cancel()
@@ -258,11 +285,16 @@ class AppLockMonitorService : Service() {
         private const val TAG = "AppLockMonitorService"
         private const val CHANNEL_ID = "smartai_app_guard_channel"
         private const val NOTIFICATION_ID = 7021
-        private const val POLL_INTERVAL_INTERACTIVE_MS = 350L
+        private const val POLL_INTERVAL_INTERACTIVE_MS = 300L
         private const val POLL_INTERVAL_IDLE_MS = 1_500L
         private const val RECENT_LOOKBACK_MS = 10_000L
         private const val INITIAL_LOOKBACK_MS = 60_000L
         const val EXTRA_LOCKED_TARGET_PACKAGE = "EXTRA_LOCKED_TARGET_PACKAGE"
+
+        @Volatile
+        private var isRunning: Boolean = false
+
+        fun isServiceRunning(): Boolean = isRunning
 
         fun startIfPermitted(context: Context) {
             if (!SystemPermissionsHelper.hasUsageStatsPermission(context)) return

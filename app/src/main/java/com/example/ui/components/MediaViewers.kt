@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
@@ -90,6 +91,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
@@ -224,6 +226,7 @@ fun VaultMediaViewerDialog(
                                 keepUnlockedDuringPlayback = keepUnlockedDuringPlayback,
                                 onToggleKeepUnlockedDuringPlayback = onToggleKeepUnlockedDuringPlayback,
                                 onPlaybackActiveChanged = onPlaybackActiveChanged,
+                                onOpenExternally = { onOpenDocumentExternally(payload.item) },
                                 onClose = onClose
                             )
                         }
@@ -233,12 +236,16 @@ fun VaultMediaViewerDialog(
                                 item = payload.item,
                                 file = payload.tempFile,
                                 backgroundAudioPlay = backgroundAudioPlay,
-                                onPlaybackActiveChanged = onPlaybackActiveChanged
+                                onPlaybackActiveChanged = onPlaybackActiveChanged,
+                                onOpenExternally = { onOpenDocumentExternally(payload.item) }
                             )
                         }
 
                         is PreviewPayload.PdfFile -> {
-                            InAppPdfViewer(file = payload.tempFile)
+                            InAppPdfViewer(
+                                file = payload.tempFile,
+                                onOpenExternally = { onOpenDocumentExternally(payload.item) }
+                            )
                         }
 
                         is PreviewPayload.TextContent -> {
@@ -311,7 +318,7 @@ private fun PlaybackLockPauseTogglePill(
             selectedLeadingIconColor = MaterialTheme.colorScheme.primary
         ),
         modifier = modifier
-            .defaultMinSize(minHeight = 40.dp)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .testTag("video_player_lock_pause_toggle")
     )
 }
@@ -479,6 +486,7 @@ private fun InAppVideoPlayer(
     keepUnlockedDuringPlayback: Boolean,
     onToggleKeepUnlockedDuringPlayback: (Boolean) -> Unit,
     onPlaybackActiveChanged: (Boolean) -> Unit,
+    onOpenExternally: () -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -488,6 +496,7 @@ private fun InAppVideoPlayer(
     var showFullscreenControls by remember { mutableStateOf(true) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var positionMs by remember { mutableLongStateOf(0L) }
+    var playbackError by remember(file) { mutableStateOf<String?>(null) }
 
     val exoPlayer = remember(file) {
         if (!file.exists()) {
@@ -503,9 +512,14 @@ private fun InAppVideoPlayer(
         }
     }
 
-    if (exoPlayer == null) {
-        LaunchedEffect(file) {
+    if (exoPlayer == null || playbackError != null) {
+        LaunchedEffect(file, playbackError) {
             onPlaybackActiveChanged(false)
+        }
+        DisposableEffect(exoPlayer) {
+            onDispose {
+                runCatching { exoPlayer?.release() }
+            }
         }
         Column(
             modifier = Modifier
@@ -515,12 +529,24 @@ private fun InAppVideoPlayer(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = "Unable to initialize video player for this file.",
+                text = playbackError ?: "Unable to initialize video player for this file.",
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodyMedium
             )
-            Spacer(modifier = Modifier.height(12.dp))
-            Button(onClick = onClose) {
+            Spacer(modifier = Modifier.height(14.dp))
+            Button(
+                onClick = onOpenExternally,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Open with External Player")
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Button(
+                onClick = onClose,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+            ) {
                 Text("Close")
             }
         }
@@ -548,12 +574,21 @@ private fun InAppVideoPlayer(
                 isPlaying = playing
                 onPlaybackActiveChanged(playing)
             }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isPlaying = false
+                onPlaybackActiveChanged(false)
+                playbackError = "Playback failed for this video format (${error.errorCodeName}). Open externally or unhide to play."
+            }
         }
         exoPlayer.addListener(listener)
         onDispose {
             onPlaybackActiveChanged(false)
             exoPlayer.removeListener(listener)
-            exoPlayer.release()
+            runCatching {
+                exoPlayer.stop()
+                exoPlayer.release()
+            }
         }
     }
 
@@ -669,6 +704,13 @@ private fun InAppVideoPlayer(
                         onSeek = { exoPlayer.seekTo(it) },
                         onRewind = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) },
                         onTogglePlay = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
+                        onStop = {
+                            exoPlayer.pause()
+                            exoPlayer.seekTo(0L)
+                            positionMs = 0L
+                            isPlaying = false
+                            onPlaybackActiveChanged(false)
+                        },
                         onForward = { exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L) },
                         onToggleMute = { isMuted = !isMuted },
                         onToggleFullscreen = { onFullscreenChange(false) },
@@ -720,6 +762,13 @@ private fun InAppVideoPlayer(
                 onSeek = { exoPlayer.seekTo(it) },
                 onRewind = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) },
                 onTogglePlay = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
+                onStop = {
+                    exoPlayer.pause()
+                    exoPlayer.seekTo(0L)
+                    positionMs = 0L
+                    isPlaying = false
+                    onPlaybackActiveChanged(false)
+                },
                 onForward = { exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L) },
                 onToggleMute = { isMuted = !isMuted },
                 onToggleFullscreen = { onFullscreenChange(true) },
@@ -739,6 +788,7 @@ private fun VideoTransportControls(
     onSeek: (Long) -> Unit,
     onRewind: () -> Unit,
     onTogglePlay: () -> Unit,
+    onStop: () -> Unit,
     onForward: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleFullscreen: () -> Unit,
@@ -792,6 +842,9 @@ private fun VideoTransportControls(
                     contentDescription = if (isPlaying) "Pause" else "Play"
                 )
             }
+            IconButton(onClick = onStop, modifier = Modifier.testTag("video_stop_button")) {
+                Icon(Icons.Default.Stop, contentDescription = "Stop video", tint = textColor)
+            }
             IconButton(onClick = onForward) {
                 Icon(Icons.Default.Forward10, contentDescription = "Forward 10s", tint = textColor)
             }
@@ -811,12 +864,14 @@ private fun InAppAudioPlayer(
     item: VaultItemEntity,
     file: File,
     backgroundAudioPlay: Boolean,
-    onPlaybackActiveChanged: (Boolean) -> Unit
+    onPlaybackActiveChanged: (Boolean) -> Unit,
+    onOpenExternally: () -> Unit
 ) {
     val context = LocalContext.current
     var isPlaying by remember { mutableStateOf(true) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var positionMs by remember { mutableLongStateOf(0L) }
+    var playbackError by remember(file) { mutableStateOf<String?>(null) }
 
     val exoPlayer = remember(file) {
         if (!file.exists()) {
@@ -832,21 +887,36 @@ private fun InAppAudioPlayer(
         }
     }
 
-    if (exoPlayer == null) {
-        LaunchedEffect(file) {
+    if (exoPlayer == null || playbackError != null) {
+        LaunchedEffect(file, playbackError) {
             onPlaybackActiveChanged(false)
         }
-        Box(
+        DisposableEffect(exoPlayer) {
+            onDispose {
+                runCatching { exoPlayer?.release() }
+            }
+        }
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(24.dp),
-            contentAlignment = Alignment.Center
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = "Unable to initialize audio player for this file.",
+                text = playbackError ?: "Unable to initialize audio player for this file.",
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodyMedium
             )
+            Spacer(modifier = Modifier.height(14.dp))
+            Button(
+                onClick = onOpenExternally,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Open with External Player")
+            }
         }
         return
     }
@@ -858,15 +928,20 @@ private fun InAppAudioPlayer(
                 isPlaying = playing
                 onPlaybackActiveChanged(playing)
             }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isPlaying = false
+                onPlaybackActiveChanged(false)
+                playbackError = "Audio playback failed (${error.errorCodeName}). Open externally or unhide to play."
+            }
         }
         exoPlayer.addListener(listener)
         onDispose {
-            if (!backgroundAudioPlay) {
-                onPlaybackActiveChanged(false)
+            onPlaybackActiveChanged(false)
+            exoPlayer.removeListener(listener)
+            runCatching {
+                exoPlayer.stop()
                 exoPlayer.release()
-            } else {
-                exoPlayer.release()
-                onPlaybackActiveChanged(false)
             }
         }
     }
@@ -952,6 +1027,18 @@ private fun InAppAudioPlayer(
                         modifier = Modifier.size(32.dp)
                     )
                 }
+                IconButton(
+                    onClick = {
+                        exoPlayer.pause()
+                        exoPlayer.seekTo(0L)
+                        positionMs = 0L
+                        isPlaying = false
+                        onPlaybackActiveChanged(false)
+                    },
+                    modifier = Modifier.testTag("audio_stop_button")
+                ) {
+                    Icon(Icons.Default.Stop, contentDescription = "Stop audio")
+                }
                 IconButton(onClick = {
                     exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L)
                 }) {
@@ -963,7 +1050,10 @@ private fun InAppAudioPlayer(
 }
 
 @Composable
-private fun InAppPdfViewer(file: File) {
+private fun InAppPdfViewer(
+    file: File,
+    onOpenExternally: () -> Unit = {}
+) {
     var pageIndex by remember { mutableIntStateOf(0) }
     var pageCount by remember { mutableIntStateOf(0) }
     var renderedBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -1027,7 +1117,28 @@ private fun InAppPdfViewer(file: File) {
     }
 
     if (openFailed) {
-        Text("Unable to render PDF document.")
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = "Unable to render PDF document inside the sandbox (it may be password-protected).",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            Button(
+                onClick = onOpenExternally,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Open with PDF Viewer")
+            }
+        }
         return
     }
     if (rendererHolder == null || pageCount == 0) {

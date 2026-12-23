@@ -13,6 +13,7 @@ object AppLockEngine {
     data class UnlockedSession(
         val packageName: String,
         val unlockedAtMs: Long,
+        val graceUntilMs: Long = 0L,
         @Volatile var leftForegroundAtMs: Long? = null
     )
 
@@ -21,13 +22,28 @@ object AppLockEngine {
         data class Block(val targetPackage: String) : EnforcementDecision
     }
 
+    const val DEFAULT_POST_UNLOCK_GRACE_MS = 8_000L
     private const val PROMPT_DEBOUNCE_MS = 650L
 
     private val settingsPackages = setOf(
         "com.android.settings",
         "com.samsung.android.settings",
         "com.coloros.settings",
-        "com.oplus.settings"
+        "com.oplus.settings",
+        "com.transsion.settings",
+        "com.amazon.settings"
+    )
+
+    private val transientOverlayPackages = setOf(
+        "com.android.systemui",
+        "com.google.android.inputmethod.latin",
+        "com.android.inputmethod.latin",
+        "com.samsung.android.honeyboard",
+        "com.touchtype.swiftkey",
+        "com.transsion.keyboard",
+        "com.emoji.keyboard.touchpal",
+        "com.xinshuru.inputmethod",
+        "com.facemoji.lite.xiaomi"
     )
 
     private val unlockedSessions = ConcurrentHashMap<String, UnlockedSession>()
@@ -50,13 +66,24 @@ object AppLockEngine {
 
     fun isTemporaryGuardSuppressed(): Boolean = temporaryGuardSuppressed
 
+    fun isTransientOverlayPackage(packageName: String): Boolean {
+        if (packageName in transientOverlayPackages) return true
+        val lower = packageName.lowercase()
+        return lower.contains(".inputmethod") ||
+            lower.endsWith(".keyboard") ||
+            lower == "android"
+    }
+
     fun markPackageTemporarilyUnlocked(
         packageName: String,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        postUnlockGraceMs: Long = 0L
     ) {
+        val graceUntil = if (postUnlockGraceMs > 0L) nowMs + postUnlockGraceMs else 0L
         unlockedSessions[packageName] = UnlockedSession(
             packageName = packageName,
             unlockedAtMs = nowMs,
+            graceUntilMs = graceUntil,
             leftForegroundAtMs = null
         )
         lastObservedForegroundPackage = packageName
@@ -80,6 +107,7 @@ object AppLockEngine {
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
         val session = unlockedSessions[packageName] ?: return false
+        if (nowMs < session.graceUntilMs) return true
         val leftAt = session.leftForegroundAtMs ?: return true
         if (autoLockSeconds <= 0) {
             unlockedSessions.remove(packageName)
@@ -111,7 +139,9 @@ object AppLockEngine {
      *
      * Security guarantees:
      * - Leaving a temporarily unlocked app (to Launcher, Recents, or another app) immediately
-     *   revokes its unlock session when autoLockSeconds == 0, or starts its background countdown.
+     *   revokes its unlock session when autoLockSeconds == 0 (unless inside the short post-unlock
+     *   transition grace window that prevents dismiss/re-launch flicker loops), or starts its
+     *   background countdown.
      * - Re-entering a locked app after leaving (even within < 1 second) resets the prompt cooldown
      *   so rapid re-entry can never bypass authentication.
      * - Protected system settings packages are enforced whenever settingsLocked is enabled.
@@ -138,10 +168,9 @@ object AppLockEngine {
             return EnforcementDecision.Allow
         }
 
-        // Ignore transient status-bar/notification-shade overlay events so unlocked sessions
-        // aren't spuriously revoked when a heads-up notification appears, UNLESS switching
-        // away to another real app or launcher.
-        if (foregroundPackage == "com.android.systemui") {
+        // Ignore transient status-bar, notification-shade, and IME/keyboard overlay events
+        // so unlocked sessions aren't spuriously revoked when typing or viewing a heads-up notification.
+        if (isTransientOverlayPackage(foregroundPackage)) {
             return EnforcementDecision.Allow
         }
 
@@ -150,7 +179,8 @@ object AppLockEngine {
             // The user moved away from previousPkg (e.g., to Launcher, Recents, or another app).
             val prevSession = unlockedSessions[previousPkg]
             if (prevSession != null) {
-                if (autoLockSeconds <= 0) {
+                val insidePostUnlockGrace = nowMs < prevSession.graceUntilMs
+                if (autoLockSeconds <= 0 && !insidePostUnlockGrace) {
                     unlockedSessions.remove(previousPkg)
                 } else if (prevSession.leftForegroundAtMs == null) {
                     prevSession.leftForegroundAtMs = nowMs
@@ -170,9 +200,13 @@ object AppLockEngine {
             return EnforcementDecision.Allow
         }
 
-        // Check if package has a still-valid temporary unlock session.
+        // Check if package has a still-valid temporary unlock session or active post-unlock grace.
         val session = unlockedSessions[foregroundPackage]
         if (session != null) {
+            if (nowMs < session.graceUntilMs) {
+                session.leftForegroundAtMs = null
+                return EnforcementDecision.Allow
+            }
             val leftAt = session.leftForegroundAtMs
             if (leftAt == null) {
                 return EnforcementDecision.Allow

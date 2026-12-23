@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.net.Uri
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,8 +49,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.VaultItemEntity
+import com.example.security.SafeLaunchResult
 import com.example.security.safeLaunch
+import com.example.security.safeLaunchDetailed
+import com.example.security.showToastSafe
 import com.example.ui.components.GlassCard
 import com.example.ui.components.formatFileSize
 import com.example.ui.components.formatTimestamp
@@ -61,17 +69,23 @@ fun TrashAndBackupScreen(
     onExportBackup: (passphrase: String, customUri: Uri?) -> Unit,
     onImportBackup: (uri: Uri, passphrase: String) -> Unit,
     onRestoreFromTrash: (VaultItemEntity) -> Unit,
-    onPermanentDelete: (VaultItemEntity) -> Unit
+    onPermanentDelete: (VaultItemEntity) -> Unit,
+    onSystemPickerStateChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var showExportDialog by remember { mutableStateOf(false) }
     var pendingCustomExportUri by remember { mutableStateOf<Uri?>(null) }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
     var itemToPermDelete by remember { mutableStateOf<VaultItemEntity?>(null) }
+    var isPickerInFlight by remember { mutableStateOf(false) }
+    var lastPickerTapMs by remember { mutableStateOf(0L) }
 
     val createBackupDocLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
+        isPickerInFlight = false
+        onSystemPickerStateChanged(false)
         if (uri != null) {
             pendingCustomExportUri = uri
             showExportDialog = true
@@ -81,8 +95,23 @@ fun TrashAndBackupScreen(
     val openBackupDocLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
+        isPickerInFlight = false
+        onSystemPickerStateChanged(false)
         if (uri != null) {
             pendingImportUri = uri
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && isPickerInFlight) {
+                isPickerInFlight = false
+                onSystemPickerStateChanged(false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -142,12 +171,43 @@ fun TrashAndBackupScreen(
                         }
                         OutlinedButton(
                             onClick = {
-                                openBackupDocLauncher.safeLaunch(
+                                val now = SystemClock.elapsedRealtime()
+                                if (isPickerInFlight || now - lastPickerTapMs < 500L) return@OutlinedButton
+                                lastPickerTapMs = now
+                                isPickerInFlight = true
+                                onSystemPickerStateChanged(true)
+                                when (val result = openBackupDocLauncher.safeLaunchDetailed(
                                     context = context,
                                     input = arrayOf("*/*"),
-                                    tag = "TrashAndBackupImport",
-                                    unavailableMessage = "No document picker available to import .smartvault backup."
-                                )
+                                    tag = "TrashAndBackupImport"
+                                )) {
+                                    is SafeLaunchResult.Launched -> Unit
+                                    is SafeLaunchResult.NotFound -> {
+                                        isPickerInFlight = false
+                                        onSystemPickerStateChanged(false)
+                                        context.showToastSafe("No compatible file or media picker found on this device.")
+                                    }
+                                    is SafeLaunchResult.InvalidArgument -> {
+                                        isPickerInFlight = false
+                                        onSystemPickerStateChanged(false)
+                                        context.showToastSafe("Could not launch backup picker (${result.cause.localizedMessage ?: "compatibility error"}). Please retry.")
+                                    }
+                                    is SafeLaunchResult.SecurityDenied -> {
+                                        isPickerInFlight = false
+                                        onSystemPickerStateChanged(false)
+                                        context.showToastSafe("Permission denied while opening backup picker.")
+                                    }
+                                    is SafeLaunchResult.InvalidState -> {
+                                        isPickerInFlight = false
+                                        onSystemPickerStateChanged(false)
+                                        context.showToastSafe("Backup picker is not ready right now. Please reopen SmartAi Locker.")
+                                    }
+                                    is SafeLaunchResult.Failed -> {
+                                        isPickerInFlight = false
+                                        onSystemPickerStateChanged(false)
+                                        context.showToastSafe("Unable to open backup picker: ${result.cause.localizedMessage ?: result.cause.javaClass.simpleName}.")
+                                    }
+                                }
                             },
                             modifier = Modifier
                                 .weight(1f)
@@ -161,12 +221,21 @@ fun TrashAndBackupScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     TextButton(
                         onClick = {
-                            createBackupDocLauncher.safeLaunch(
+                            val now = SystemClock.elapsedRealtime()
+                            if (isPickerInFlight || (now - lastPickerTapMs) < 700L) return@TextButton
+                            lastPickerTapMs = now
+                            isPickerInFlight = true
+                            onSystemPickerStateChanged(true)
+                            val launched = createBackupDocLauncher.safeLaunch(
                                 context = context,
                                 input = "SmartAI_Backup.smartvault",
                                 tag = "TrashAndBackupExport",
                                 unavailableMessage = "No folder chooser available on this device."
                             )
+                            if (!launched) {
+                                isPickerInFlight = false
+                                onSystemPickerStateChanged(false)
+                            }
                         }
                     ) {
                         Text("Or choose custom SD / folder location...")

@@ -51,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -68,6 +69,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Warning
@@ -78,8 +81,10 @@ import com.example.data.SecurityConfigState
 import com.example.data.SmartAiClassifier
 import com.example.data.SystemPermissionStatus
 import com.example.security.IntruderCameraHelper
+import com.example.security.SafeLaunchResult
 import com.example.security.findActivity
 import com.example.security.safeLaunch
+import com.example.security.safeLaunchDetailed
 import com.example.security.showToastSafe
 import com.example.ui.components.GlassCard
 import com.example.ui.components.formatFileSize
@@ -147,6 +152,20 @@ fun SmartAiIntruderScreen(
         if (granted) onToggleIntruderSelfie(true)
     }
 
+    // Clear stuck in-flight picker guard if an OEM picker returns silently without invoking callback
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && isPickerOpen) {
+                isPickerOpen = false
+                onSystemPickerStateChanged(false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     fun launchSafeScanPicker() {
         val now = SystemClock.elapsedRealtime()
         if (isPickerOpen || now - lastScanTapMs < 500L) return
@@ -158,30 +177,56 @@ fun SmartAiIntruderScreen(
         lastScanTapMs = now
         isPickerOpen = true
         onSystemPickerStateChanged(true)
+        var sawNotFound = false
+        var lastError: SafeLaunchResult? = null
         try {
-            val primaryOk = scanPickerLauncher.safeLaunch(
+            val primaryResult = scanPickerLauncher.safeLaunchDetailed(
                 context = host,
                 input = arrayOf("*/*"),
-                tag = "SmartAiScanPicker",
-                unavailableMessage = null
+                tag = "SmartAiScanPicker"
             )
-            if (primaryOk) return
+            when (primaryResult) {
+                is SafeLaunchResult.Launched -> return
+                is SafeLaunchResult.NotFound -> sawNotFound = true
+                else -> lastError = primaryResult
+            }
 
-            val fallbackOk = fallbackScanPickerLauncher.safeLaunch(
+            val fallbackResult = fallbackScanPickerLauncher.safeLaunchDetailed(
                 context = host,
                 input = "*/*",
-                tag = "SmartAiScanFallback",
-                unavailableMessage = "No document picker available on this device to scan files."
+                tag = "SmartAiScanFallback"
             )
-            if (!fallbackOk) {
-                isPickerOpen = false
-                onSystemPickerStateChanged(false)
+            when (fallbackResult) {
+                is SafeLaunchResult.Launched -> return
+                is SafeLaunchResult.NotFound -> sawNotFound = true
+                else -> lastError = fallbackResult
             }
+
+            isPickerOpen = false
+            onSystemPickerStateChanged(false)
+            val msg = when (val err = lastError) {
+                is SafeLaunchResult.InvalidArgument ->
+                    "Scan picker failed due to an invalid request (${err.cause.localizedMessage ?: "compatibility error"}). Please update or restart the app."
+                is SafeLaunchResult.SecurityDenied ->
+                    "System denied permission while launching the scan picker."
+                is SafeLaunchResult.InvalidState ->
+                    "Scan picker is not ready (${err.reason}). Please reopen SmartAi Locker and retry."
+                is SafeLaunchResult.Failed ->
+                    "Unable to launch file scan picker: ${err.cause.localizedMessage ?: err.cause.javaClass.simpleName}."
+                is SafeLaunchResult.NotFound, null ->
+                    if (sawNotFound) {
+                        "No document picker available on this device to scan files."
+                    } else {
+                        "Unable to launch file scan picker on this device."
+                    }
+                is SafeLaunchResult.Launched -> null
+            }
+            if (!msg.isNullOrBlank()) context.showToastSafe(msg)
         } catch (t: Throwable) {
             Log.e("SmartAiScan", "Unexpected scan picker failure", t)
             isPickerOpen = false
             onSystemPickerStateChanged(false)
-            context.showToastSafe("Unable to launch file scan picker on this device.")
+            context.showToastSafe("Unable to launch file scan picker: ${t.localizedMessage ?: t.javaClass.simpleName}.")
         }
     }
 
@@ -452,15 +497,15 @@ fun SmartAiIntruderScreen(
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            "Silent Intruder Capture (3 Wrong Attempts)",
+                                            "Failed-Attempt Photo Capture (3 Wrong Tries)",
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold
                                         )
                                         Text(
                                             when {
                                                 !hasCameraHardware -> "No front camera detected — timestamps still logged"
-                                                permissionStatus.cameraGranted -> "Zero shutter sound/flash • Saved to vault & Pictures/SmartAi Locker"
-                                                else -> "Camera permission needed to capture intruder photos"
+                                                permissionStatus.cameraGranted -> "Opt-in front camera capture • Saved to vault & Pictures/SmartAi Locker"
+                                                else -> "Camera permission needed to capture failed-attempt photos"
                                             },
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant

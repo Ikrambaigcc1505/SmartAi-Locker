@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.app.Activity
 import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
@@ -61,6 +62,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -78,11 +80,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.data.VaultCategory
 import com.example.data.VaultItemEntity
+import com.example.security.SafeLaunchResult
+import com.example.security.createSafeChooserPickerIntent
+import com.example.security.extractPickedUris
 import com.example.security.findActivity
-import com.example.security.safeLaunch
+import com.example.security.safeLaunchDetailed
 import com.example.security.showToastSafe
 import com.example.ui.components.GlassCard
 import com.example.ui.components.formatFileSize
@@ -125,10 +133,13 @@ fun VaultCategoryScreen(
         }
     }
     var lastPickerLaunchMs by remember { mutableStateOf(0L) }
+    var isPickerInFlight by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     fun deliverPickedUris(uris: List<Uri>) {
+        isPickerInFlight = false
         onSystemPickerStateChanged(false)
-        val validUris = uris.filter { it != Uri.EMPTY }
+        val validUris = uris.filter { it != Uri.EMPTY }.distinct()
         if (validUris.isEmpty()) return
         runCatching {
             onImportUris(validUris)
@@ -138,6 +149,7 @@ fun VaultCategoryScreen(
         }
     }
 
+    // All pickers registered unconditionally at top-level composition (zero conditional/tab registration).
     // Zero-permission SAF OpenMultipleDocuments grants deletable document/MediaStore URIs
     // so SmartAi Locker can move & remove hidden photos, videos, audio, and documents from Gallery/storage.
     val documentPickerLauncher = rememberLauncherForActivityResult(
@@ -158,10 +170,35 @@ fun VaultCategoryScreen(
         deliverPickedUris(uris)
     }
 
+    val chooserFallbackLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            deliverPickedUris(extractPickedUris(result.data))
+        } else {
+            isPickerInFlight = false
+            onSystemPickerStateChanged(false)
+        }
+    }
+
+    // Safety reset if an OEM or Fire OS picker closes without delivering an ActivityResult callback
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && isPickerInFlight) {
+                isPickerInFlight = false
+                onSystemPickerStateChanged(false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     fun launchImportPicker() {
         val now = android.os.SystemClock.elapsedRealtime()
-        if (now - lastPickerLaunchMs < 500L) {
-            Log.d("VaultCategoryScreen", "Debounced rapid '+' click")
+        if (isPickerInFlight || now - lastPickerLaunchMs < 500L) {
+            Log.d("VaultCategoryScreen", "Debounced/in-flight '+' click ignored")
             return
         }
         val hostActivity = context.findActivity()
@@ -171,8 +208,26 @@ fun VaultCategoryScreen(
             return
         }
         lastPickerLaunchMs = now
+        isPickerInFlight = true
         onSystemPickerStateChanged(true)
         var launched = false
+        var sawNotFound = false
+        var lastNonNotFoundError: SafeLaunchResult? = null
+
+        fun recordOutcome(result: SafeLaunchResult): Boolean {
+            return when (result) {
+                is SafeLaunchResult.Launched -> true
+                is SafeLaunchResult.NotFound -> {
+                    sawNotFound = true
+                    false
+                }
+                else -> {
+                    lastNonNotFoundError = result
+                    false
+                }
+            }
+        }
+
         try {
             val mimeFilters = when (category) {
                 VaultCategory.PHOTOS -> arrayOf("image/*")
@@ -181,66 +236,107 @@ fun VaultCategoryScreen(
                 VaultCategory.DOCUMENTS -> arrayOf("*/*")
             }
 
-            launched = documentPickerLauncher.safeLaunch(
-                context = hostActivity,
-                input = mimeFilters,
-                tag = "VaultImportPrimary",
-                unavailableMessage = null
+            launched = recordOutcome(
+                documentPickerLauncher.safeLaunchDetailed(
+                    context = hostActivity,
+                    input = mimeFilters,
+                    tag = "VaultImportPrimary"
+                )
             )
 
             if (!launched && category != VaultCategory.DOCUMENTS) {
-                launched = documentPickerLauncher.safeLaunch(
-                    context = hostActivity,
-                    input = arrayOf("*/*"),
-                    tag = "VaultImportWildcardFallback",
-                    unavailableMessage = null
+                launched = recordOutcome(
+                    documentPickerLauncher.safeLaunchDetailed(
+                        context = hostActivity,
+                        input = arrayOf("*/*"),
+                        tag = "VaultImportWildcardFallback"
+                    )
                 )
             }
 
             if (!launched) {
-                launched = when (category) {
-                    VaultCategory.PHOTOS -> visualMediaFallbackLauncher.safeLaunch(
+                val fallbackResult = when (category) {
+                    VaultCategory.PHOTOS -> visualMediaFallbackLauncher.safeLaunchDetailed(
                         context = hostActivity,
                         input = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        tag = "VaultImportPhotoPicker",
-                        unavailableMessage = null
+                        tag = "VaultImportPhotoPicker"
                     )
-                    VaultCategory.VIDEOS -> visualMediaFallbackLauncher.safeLaunch(
+                    VaultCategory.VIDEOS -> visualMediaFallbackLauncher.safeLaunchDetailed(
                         context = hostActivity,
                         input = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
-                        tag = "VaultImportVideoPicker",
-                        unavailableMessage = null
+                        tag = "VaultImportVideoPicker"
                     )
-                    VaultCategory.AUDIO -> getContentFallbackLauncher.safeLaunch(
+                    VaultCategory.AUDIO -> getContentFallbackLauncher.safeLaunchDetailed(
                         context = hostActivity,
                         input = "audio/*",
-                        tag = "VaultImportAudioContent",
-                        unavailableMessage = null
+                        tag = "VaultImportAudioContent"
                     )
-                    VaultCategory.DOCUMENTS -> getContentFallbackLauncher.safeLaunch(
+                    VaultCategory.DOCUMENTS -> getContentFallbackLauncher.safeLaunchDetailed(
                         context = hostActivity,
                         input = "*/*",
-                        tag = "VaultImportDocContent",
-                        unavailableMessage = null
+                        tag = "VaultImportDocContent"
                     )
                 }
+                launched = recordOutcome(fallbackResult)
             }
 
             if (!launched && category != VaultCategory.DOCUMENTS) {
-                launched = getContentFallbackLauncher.safeLaunch(
-                    context = hostActivity,
-                    input = "*/*",
-                    tag = "VaultImportFinalFallback",
-                    unavailableMessage = null
+                launched = recordOutcome(
+                    getContentFallbackLauncher.safeLaunchDetailed(
+                        context = hostActivity,
+                        input = "*/*",
+                        tag = "VaultImportFinalFallback"
+                    )
+                )
+            }
+
+            if (!launched) {
+                val chooserMime = when (category) {
+                    VaultCategory.PHOTOS -> "image/*"
+                    VaultCategory.VIDEOS -> "video/*"
+                    VaultCategory.AUDIO -> "audio/*"
+                    VaultCategory.DOCUMENTS -> "*/*"
+                }
+                launched = recordOutcome(
+                    chooserFallbackLauncher.safeLaunchDetailed(
+                        context = hostActivity,
+                        input = createSafeChooserPickerIntent(
+                            mimeType = chooserMime,
+                            allowMultiple = true,
+                            chooserTitle = "Select ${category.title}"
+                        ),
+                        tag = "VaultImportChooserFallback"
+                    )
                 )
             }
         } catch (t: Throwable) {
             Log.e("VaultCategoryScreen", "Unexpected error launching '+' picker", t)
+            lastNonNotFoundError = SafeLaunchResult.Failed(t)
             launched = false
         } finally {
             if (!launched) {
+                isPickerInFlight = false
                 onSystemPickerStateChanged(false)
-                context.showToastSafe("No compatible file or media picker found on this device.")
+                val userMessage = when (val err = lastNonNotFoundError) {
+                    is SafeLaunchResult.InvalidArgument ->
+                        "Picker launch failed due to an invalid request (${err.cause.localizedMessage ?: "system compatibility issue"}). Please update or restart the app and retry."
+                    is SafeLaunchResult.SecurityDenied ->
+                        "System denied access while opening the file picker. Check app permissions and try again."
+                    is SafeLaunchResult.InvalidState ->
+                        "File picker is not ready right now (${err.reason}). Please reopen SmartAi Locker and try again."
+                    is SafeLaunchResult.Failed ->
+                        "Unexpected error opening picker: ${err.cause.localizedMessage ?: err.cause.javaClass.simpleName}. Please retry."
+                    is SafeLaunchResult.NotFound, null ->
+                        if (sawNotFound) {
+                            "No compatible file or media picker found on this device."
+                        } else {
+                            "Unable to open file picker right now. Please try again."
+                        }
+                    is SafeLaunchResult.Launched -> null
+                }
+                if (!userMessage.isNullOrBlank()) {
+                    context.showToastSafe(userMessage)
+                }
             }
         }
     }

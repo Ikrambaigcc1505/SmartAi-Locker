@@ -244,7 +244,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
-            delay(1_450L)
+            if (_lockedTargetPackage.value == null) {
+                delay(1_450L)
+            }
             val cfg = securityConfig.value
             if (_lockPhase.value == AppLockPhase.SPLASH) {
                 _lockPhase.value = if (cfg.onboardingCompleted && cfg.hasMasterPin) {
@@ -396,6 +398,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onExternalLockedAppIntercepted(packageName: String?) {
         if (packageName.isNullOrBlank()) return
+        if (AppLockEngine.isPackageTemporarilyUnlocked(packageName, securityConfig.value.autoLockSeconds)) {
+            return
+        }
         pendingLaunchAfterAuthPackage = null
         val label = runCatching {
             val pm = appContext.packageManager
@@ -524,7 +529,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _lockedTargetAppLabel.value = null
 
         if (interceptedPackage != null && !decoy) {
-            AppLockEngine.markPackageTemporarilyUnlocked(interceptedPackage)
+            AppLockEngine.markPackageTemporarilyUnlocked(
+                packageName = interceptedPackage,
+                postUnlockGraceMs = AppLockEngine.DEFAULT_POST_UNLOCK_GRACE_MS
+            )
             // Keep SmartAi Locker itself locked while handing control directly to the unlocked target app
             _lockPhase.value = AppLockPhase.LOCKED
             if (interceptedPackage == pendingLaunchPkg) {
@@ -1039,13 +1047,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshPermissionsAndApps() {
         refreshPermissionStatus()
         viewModelScope.launch {
-            val lockedSet = lockedApps.value.filter { it.isLocked }.map { it.packageName }.toSet()
+            val lockedSet = withContext(Dispatchers.IO) {
+                runCatching {
+                    database.vaultDao().getLockedAppsOnce()
+                        .filter { it.isLocked }
+                        .map { it.packageName }
+                        .toSet()
+                }.getOrDefault(emptySet())
+            }
             _installedApps.value = appsRepository.loadInstalledApps(lockedSet)
-            if ((_installedApps.value.any { it.isLocked } || securityConfig.value.settingsAppLocked) &&
-                SystemPermissionsHelper.hasUsageStatsPermission(appContext)
+            val status = SystemPermissionsHelper.getStatus(appContext)
+            _permissionStatus.value = status
+            if ((lockedSet.isNotEmpty() || securityConfig.value.settingsAppLocked) &&
+                status.usageAccessGranted
             ) {
                 AppLockMonitorService.startIfPermitted(appContext)
             }
+        }
+    }
+
+    fun restartAppGuardMonitor() {
+        viewModelScope.launch {
+            val status = SystemPermissionsHelper.getStatus(appContext)
+            _permissionStatus.value = status
+            if (status.usageAccessGranted) {
+                AppLockMonitorService.startIfPermitted(appContext)
+                _statusToast.value = "App Guard background monitor re-armed."
+            } else {
+                _statusToast.value = "Grant Usage Access or enable Accessibility Guard first."
+            }
+            delay(400L)
+            _permissionStatus.value = SystemPermissionsHelper.getStatus(appContext)
         }
     }
 
@@ -1309,7 +1341,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setFakeCrashEnabled(enabled: Boolean) {
         viewModelScope.launch {
             prefs.setFakeCrashEnabled(enabled)
-            _statusToast.value = if (enabled) "Fake Crash cover enabled (Long-press OK to unlock)" else "Fake Crash cover disabled"
+            _statusToast.value = if (enabled) "Decoy Error Cover enabled (Long-press OK to unlock)" else "Decoy Error Cover disabled"
         }
     }
 
@@ -1334,9 +1366,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             prefs.setDisguiseMode(mode)
             val applied = AppDisguiseManager.applyLauncherDisguise(appContext, mode)
             _statusToast.value = if (applied) {
-                "Launcher disguised as ${mode.launcherLabel}. Home icon may take a few seconds to refresh."
+                "Home icon switched to ${mode.launcherLabel}. It may take a few seconds to refresh."
             } else {
-                "Saved ${mode.title} disguise preference"
+                "Saved ${mode.title} preference"
             }
         }
     }

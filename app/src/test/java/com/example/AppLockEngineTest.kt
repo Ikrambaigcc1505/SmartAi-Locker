@@ -150,7 +150,9 @@ class AppLockEngineTest {
             "com.android.settings",
             "com.samsung.android.settings",
             "com.coloros.settings",
-            "com.oplus.settings"
+            "com.oplus.settings",
+            "com.transsion.settings",
+            "com.amazon.settings"
         )
         for (pkg in oemPackages) {
             AppLockEngine.clearUnlockedSessions()
@@ -235,5 +237,116 @@ class AppLockEngineTest {
             nowMs = 3_100L
         )
         assertEquals(AppLockEngine.EnforcementDecision.Block(targetApp), resumedDecision)
+    }
+
+    @Test
+    fun postUnlockGracePreventsDismissRelaunchLoopAndClearsOnExpiryOrScreenOff() {
+        val locked = setOf(targetApp)
+
+        // Unlock with 8s post-unlock transition grace window (used by MainViewModel.completeUnlock)
+        AppLockEngine.markPackageTemporarilyUnlocked(
+            packageName = targetApp,
+            nowMs = 10_000L,
+            postUnlockGraceMs = AppLockEngine.DEFAULT_POST_UNLOCK_GRACE_MS
+        )
+
+        // Transient switch to launcher/recents during moveTaskToBack transition must NOT cause loop
+        AppLockEngine.evaluateForegroundTransition(
+            foregroundPackage = launcherPkg,
+            ownPackageName = ownPackage,
+            lockedPackages = locked,
+            settingsLocked = false,
+            autoLockSeconds = 0,
+            nowMs = 10_300L
+        )
+        assertTrue(
+            AppLockEngine.isPackageTemporarilyUnlocked(
+                targetApp,
+                autoLockSeconds = 0,
+                nowMs = 10_600L
+            )
+        )
+        assertEquals(
+            AppLockEngine.EnforcementDecision.Allow,
+            AppLockEngine.evaluateForegroundTransition(
+                foregroundPackage = targetApp,
+                ownPackageName = ownPackage,
+                lockedPackages = locked,
+                settingsLocked = false,
+                autoLockSeconds = 0,
+                nowMs = 10_700L
+            )
+        )
+
+        // After grace window expires (> 8s), leaving immediately revokes unlock in Instant mode
+        AppLockEngine.evaluateForegroundTransition(
+            foregroundPackage = launcherPkg,
+            ownPackageName = ownPackage,
+            lockedPackages = locked,
+            settingsLocked = false,
+            autoLockSeconds = 0,
+            nowMs = 18_500L
+        )
+        assertFalse(
+            AppLockEngine.isPackageTemporarilyUnlocked(
+                targetApp,
+                autoLockSeconds = 0,
+                nowMs = 18_600L
+            )
+        )
+        assertEquals(
+            AppLockEngine.EnforcementDecision.Block(targetApp),
+            AppLockEngine.evaluateForegroundTransition(
+                foregroundPackage = targetApp,
+                ownPackageName = ownPackage,
+                lockedPackages = locked,
+                settingsLocked = false,
+                autoLockSeconds = 0,
+                nowMs = 18_700L
+            )
+        )
+
+        // Screen off immediately clears even an active post-unlock grace window
+        AppLockEngine.markPackageTemporarilyUnlocked(
+            packageName = targetApp,
+            nowMs = 20_000L,
+            postUnlockGraceMs = AppLockEngine.DEFAULT_POST_UNLOCK_GRACE_MS
+        )
+        AppLockEngine.clearUnlockedSessions()
+        assertFalse(
+            AppLockEngine.isPackageTemporarilyUnlocked(
+                targetApp,
+                autoLockSeconds = 0,
+                nowMs = 20_100L
+            )
+        )
+    }
+
+    @Test
+    fun transientKeyboardAndSystemUiDoNotRevokeUnlockedSession() {
+        val locked = setOf(targetApp)
+        AppLockEngine.markPackageTemporarilyUnlocked(targetApp, nowMs = 3_000L)
+
+        val transientPackages = listOf(
+            "com.android.systemui",
+            "com.google.android.inputmethod.latin",
+            "com.transsion.keyboard"
+        )
+        for (pkg in transientPackages) {
+            assertTrue("Expected $pkg to be treated as transient overlay", AppLockEngine.isTransientOverlayPackage(pkg))
+            val decision = AppLockEngine.evaluateForegroundTransition(
+                foregroundPackage = pkg,
+                ownPackageName = ownPackage,
+                lockedPackages = locked,
+                settingsLocked = false,
+                autoLockSeconds = 0,
+                nowMs = 3_200L
+            )
+            assertEquals(AppLockEngine.EnforcementDecision.Allow, decision)
+            assertTrue(
+                "Unlocked session for $targetApp must survive transient $pkg",
+                AppLockEngine.isPackageTemporarilyUnlocked(targetApp, autoLockSeconds = 0, nowMs = 3_250L)
+            )
+        }
     }
 }

@@ -44,7 +44,7 @@ enum class AutoLockPreset(val label: String, val seconds: Int) {
 }
 
 enum class ThemeMode(val label: String) {
-    DARK("Stealth Dark"),
+    DARK("Midnight Dark"),
     LIGHT("Frost Light"),
     SYSTEM("System Default")
 }
@@ -69,14 +69,14 @@ enum class DisguiseMode(
     ),
     CALCULATOR(
         launcherLabel = "Calculator",
-        title = "Secret Calculator",
-        subtitle = "Opens working calculator. Type your PIN + '=' to unlock",
+        title = "Calculator Lock Mode",
+        subtitle = "Opens working calculator. Enter your PIN + '=' to unlock your vault",
         aliasClassName = "com.example.CalculatorLauncherAlias"
     ),
     NOTES(
         launcherLabel = "Field Notes",
-        title = "Compass / Notes",
-        subtitle = "Disguises launcher icon and title as Field Notes utility",
+        title = "Notes Icon Style",
+        subtitle = "Uses Field Notes icon and label on the home screen",
         aliasClassName = "com.example.NotesLauncherAlias"
     )
 }
@@ -93,6 +93,8 @@ data class SystemPermissionStatus(
     val usageAccessGranted: Boolean = false,
     val overlayGranted: Boolean = false,
     val accessibilityEnabled: Boolean = false,
+    val accessibilityServiceConnected: Boolean = false,
+    val monitorServiceRunning: Boolean = false,
     val deviceAdminEnabled: Boolean = false,
     val batteryOptimizationIgnored: Boolean = false,
     val cameraGranted: Boolean = false,

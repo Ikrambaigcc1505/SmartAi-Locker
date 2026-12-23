@@ -223,7 +223,7 @@ fun HomeDashboardScreen(
         DashboardCategoryCardModel(
             id = "smart_ai",
             title = "AI Smart Vault & Intruder Detection",
-            subtitle = "Smart Scan, Silent Selfie & Decoy PIN",
+            subtitle = "Smart Scan, Failed-Attempt Photo & Decoy PIN",
             badgeText = "${intruderLogs.size} alerts",
             icon = Icons.Default.AutoAwesome,
             accentTint = vaultColors.danger,

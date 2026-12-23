@@ -338,7 +338,7 @@ fun PrivacyGuaranteeScreen(
                     )
                     PrivacyBullet(
                         "Display Over Other Apps (SYSTEM_ALERT_WINDOW)",
-                        "Allows SmartAi Locker to present your PIN, Pattern, Biometric, or optional Fake Crash lock challenge over protected apps."
+                        "Allows SmartAi Locker to present your PIN, Pattern, Biometric, or optional Decoy Error Cover lock challenge over protected apps."
                     )
                     PrivacyBullet(
                         "Accessibility Guard (BIND_ACCESSIBILITY_SERVICE)",

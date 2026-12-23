@@ -92,6 +92,7 @@ fun AppLockerScreen(
     installedApps: List<InstalledAppInfo>,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
+    onRestartMonitor: () -> Unit = onRefresh,
     onToggleAppLock: (InstalledAppInfo, Boolean) -> Unit,
     onLaunchApp: (InstalledAppInfo) -> Unit = {},
     onToggleSettingsLock: (Boolean) -> Unit,
@@ -132,8 +133,12 @@ fun AppLockerScreen(
     val hasAnyAppLocked = remember(installedApps, config.settingsAppLocked) {
         config.settingsAppLocked || installedApps.any { it.isLocked }
     }
-    val hasActiveDetector = permissionStatus.usageAccessGranted || permissionStatus.accessibilityEnabled
-    val needsEnforcementAction = hasAnyAppLocked && (!hasActiveDetector || !permissionStatus.overlayGranted)
+    val hasLiveAccessibility = permissionStatus.accessibilityServiceConnected
+    val hasBackupMonitor = permissionStatus.usageAccessGranted && permissionStatus.monitorServiceRunning
+    val hasActiveDetector = hasLiveAccessibility || permissionStatus.usageAccessGranted
+    val accessibilityNeedsRestart = permissionStatus.accessibilityEnabled && !permissionStatus.accessibilityServiceConnected
+    val needsEnforcementAction = hasAnyAppLocked &&
+        (!hasActiveDetector || !permissionStatus.overlayGranted || (!hasLiveAccessibility && !hasBackupMonitor))
 
     val filteredApps = remember(installedApps, searchQuery, showSystemApps) {
         installedApps.filter { app ->
@@ -197,11 +202,15 @@ fun AppLockerScreen(
                             Text(
                                 text = when {
                                     !hasActiveDetector && !permissionStatus.overlayGranted ->
-                                        "Enable Usage Access (or Accessibility Guard) AND Display Over Other Apps below so locked apps are blocked immediately upon launch."
+                                        "Enable Accessibility Guard (or Usage Access) AND Display Over Other Apps below so locked apps are blocked immediately upon launch."
+                                    accessibilityNeedsRestart && !hasBackupMonitor ->
+                                        "Accessibility Guard is enabled in Settings but not currently bound (often paused by OEM battery savers). Toggle it off/on in Accessibility Settings or enable Usage Access backup."
                                     !hasActiveDetector ->
-                                        "Enable Usage Access or Accessibility Guard below so SmartAi Locker can detect when a locked app opens."
-                                    else ->
+                                        "Enable Accessibility Guard or Usage Access below so SmartAi Locker can detect when a locked app opens."
+                                    !permissionStatus.overlayGranted ->
                                         "Enable Display Over Other Apps below so Android allows SmartAi Locker to bring the lock challenge over locked apps from the background."
+                                    else ->
+                                        "Background monitor is stopped. Tap Re-arm below or allow Unrestricted Battery / Auto-Start."
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface
@@ -211,25 +220,52 @@ fun AppLockerScreen(
                 }
             }
 
-            // Native Permission Request Handlers Card with Prominent Disclosures
+            // Native Permission & Service Health Check Card with Prominent Disclosures
             item {
                 GlassCard(modifier = Modifier.fillMaxWidth(), highlightBorder = true) {
                     Text(
-                        text = "Required Android Lock Permissions",
+                        text = "Permission & Service Health Check",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Every system permission below shows a Play-compliant local privacy disclosure before opening Android Settings.",
+                        text = "Live status of Android App Lock detectors. Enable Accessibility Guard for instant interception and Usage Access + Unrestricted Battery as resilient backup.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(12.dp))
 
                     PermissionActionRow(
+                        title = "Accessibility Guard",
+                        subtitle = when {
+                            permissionStatus.accessibilityServiceConnected -> "Connected & actively intercepting app launches"
+                            permissionStatus.accessibilityEnabled -> "Enabled in Settings, but not connected — toggle off/on"
+                            else -> "Disabled — recommended for instant app & Settings lock"
+                        },
+                        statusLabel = when {
+                            permissionStatus.accessibilityServiceConnected -> "Connected"
+                            permissionStatus.accessibilityEnabled -> "Restart Needed"
+                            else -> "Enable"
+                        },
+                        granted = permissionStatus.accessibilityServiceConnected,
+                        warningState = permissionStatus.accessibilityEnabled && !permissionStatus.accessibilityServiceConnected,
+                        onRequest = {
+                            activeDisclosure = PermissionDisclosureSpec(
+                                id = "accessibility",
+                                title = "Accessibility Guard Service",
+                                permissionName = "BIND_ACCESSIBILITY_SERVICE",
+                                purposeDescription = "Detects window state changes instantly on-device so locked apps and Device Settings cannot be bypassed or force-stopped without authentication.",
+                                privacyGuarantee = "Strict Boundary: SmartAI Locker reads only foreground package names—never text inputs, passwords, or screen content.",
+                                onConfirm = { SystemPermissionsHelper.openAccessibilitySettings(context) }
+                            )
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    PermissionActionRow(
                         title = "Usage Access",
-                        subtitle = "Detects foreground app launches",
+                        subtitle = "Backup foreground detector (survives Accessibility kills)",
+                        statusLabel = if (permissionStatus.usageAccessGranted) "Granted" else "Enable",
                         granted = permissionStatus.usageAccessGranted,
                         onRequest = {
                             activeDisclosure = PermissionDisclosureSpec(
@@ -245,14 +281,15 @@ fun AppLockerScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     PermissionActionRow(
                         title = "Display Over Other Apps",
-                        subtitle = "Displays lock screen overlay",
+                        subtitle = "Allows lock overlay above protected apps",
+                        statusLabel = if (permissionStatus.overlayGranted) "Granted" else "Enable",
                         granted = permissionStatus.overlayGranted,
                         onRequest = {
                             activeDisclosure = PermissionDisclosureSpec(
                                 id = "overlay",
                                 title = "Display Over Other Apps",
                                 permissionName = "android.permission.SYSTEM_ALERT_WINDOW",
-                                purposeDescription = "Allows SmartAI Locker to place your PIN, Pattern, or Fake Crash cover over locked apps before unauthorized users can view their contents.",
+                                purposeDescription = "Allows SmartAI Locker to place your PIN, Pattern, or optional Decoy Error Cover over locked apps before unauthorized users can view their contents.",
                                 privacyGuarantee = "Zero Network Access: Overlay windows render locally with zero screen capture or analytics.",
                                 onConfirm = { SystemPermissionsHelper.openOverlaySettings(context) }
                             )
@@ -260,24 +297,27 @@ fun AppLockerScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     PermissionActionRow(
-                        title = "Accessibility Guard",
-                        subtitle = "Instant Settings & app protection",
-                        granted = permissionStatus.accessibilityEnabled,
+                        title = "Background Monitor Service",
+                        subtitle = when {
+                            permissionStatus.monitorServiceRunning -> "Running — resilient UsageStats polling active"
+                            permissionStatus.usageAccessGranted -> "Stopped — tap Re-arm to start backup monitor"
+                            else -> "Needs Usage Access permission to run"
+                        },
+                        statusLabel = if (permissionStatus.monitorServiceRunning) "Running" else "Re-arm",
+                        granted = permissionStatus.monitorServiceRunning,
                         onRequest = {
-                            activeDisclosure = PermissionDisclosureSpec(
-                                id = "accessibility",
-                                title = "Accessibility Guard Service",
-                                permissionName = "BIND_ACCESSIBILITY_SERVICE",
-                                purposeDescription = "Detects window state changes instantly on-device so locked apps and Device Settings cannot be bypassed or force-stopped without authentication.",
-                                privacyGuarantee = "Strict Boundary: SmartAI Locker reads only foreground package names—never text inputs, passwords, or screen content.",
-                                onConfirm = { SystemPermissionsHelper.openAccessibilitySettings(context) }
-                            )
+                            if (permissionStatus.usageAccessGranted) {
+                                onRestartMonitor()
+                            } else {
+                                SystemPermissionsHelper.openUsageAccessSettings(context)
+                            }
                         }
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     PermissionActionRow(
                         title = "Device Admin (Anti-Uninstall)",
                         subtitle = "Prevents forced uninstall without PIN",
+                        statusLabel = if (permissionStatus.deviceAdminEnabled) "Enabled" else "Enable",
                         granted = permissionStatus.deviceAdminEnabled,
                         onRequest = {
                             activeDisclosure = PermissionDisclosureSpec(
@@ -324,7 +364,7 @@ fun AppLockerScreen(
                                 text = if (permissionStatus.batteryOptimizationIgnored) {
                                     "Unrestricted battery active — background guard protected"
                                 } else {
-                                    "Battery optimization may kill lock guard on Xiaomi, Oppo, Vivo & Samsung OEMs"
+                                    "Battery optimization may kill lock guard on Infinix XOS, Tecno, Xiaomi, Oppo, Vivo & Samsung OEMs"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -347,6 +387,7 @@ fun AppLockerScreen(
                             enabled = !permissionStatus.batteryOptimizationIgnored,
                             modifier = Modifier
                                 .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
                                 .testTag("battery_unrestricted_button")
                         ) {
                             Text(if (permissionStatus.batteryOptimizationIgnored) "Unrestricted" else "Ignore Optimization")
@@ -355,6 +396,7 @@ fun AppLockerScreen(
                             onClick = { SystemPermissionsHelper.openOemAutoStartSettings(context) },
                             modifier = Modifier
                                 .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
                                 .testTag("oem_autostart_button")
                         ) {
                             Text("OEM Auto-Start")
@@ -503,9 +545,16 @@ private fun PermissionActionRow(
     title: String,
     subtitle: String,
     granted: Boolean,
+    statusLabel: String = if (granted) "Granted" else "Enable",
+    warningState: Boolean = false,
     onRequest: () -> Unit
 ) {
     val vaultColors = LocalVaultColors.current
+    val accent = when {
+        granted -> vaultColors.verified
+        warningState -> vaultColors.warning
+        else -> vaultColors.warning
+    }
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
@@ -520,7 +569,7 @@ private fun PermissionActionRow(
             Icon(
                 imageVector = if (granted) Icons.Default.CheckCircle else Icons.Default.Warning,
                 contentDescription = null,
-                tint = if (granted) vaultColors.verified else vaultColors.warning,
+                tint = accent,
                 modifier = Modifier.size(22.dp)
             )
             Spacer(modifier = Modifier.width(10.dp))
@@ -538,15 +587,19 @@ private fun PermissionActionRow(
                     color = vaultColors.verified.copy(alpha = 0.16f)
                 ) {
                     Text(
-                        "Granted",
+                        text = statusLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = vaultColors.verified,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
             } else {
-                Button(onClick = onRequest, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
-                    Text("Enable")
+                Button(
+                    onClick = onRequest,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                ) {
+                    Text(statusLabel)
                 }
             }
         }
